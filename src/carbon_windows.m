@@ -11,8 +11,11 @@
 #include <pthread.h>
 #include "thunks.h"
 
-// the windows made here: only these are treated as objects
-static CFMutableSetRef made;
+// the windows made here: only these are treated as objects. A disposed one is
+// kept (closed, not freed) in disposed: programs still pass its handle for a
+// while (Deus Ex: Human Revolution does when it switches to fullscreen), and
+// the calls then fail instead of sending to a freed window.
+static CFMutableSetRef made, disposed;
 static pthread_mutex_t made_lock = PTHREAD_MUTEX_INITIALIZER;
 static int is_made(const void *handle)
 {
@@ -22,9 +25,21 @@ static int is_made(const void *handle)
 	pthread_mutex_unlock(&made_lock);
 	return yes;
 }
+static int is_disposed(const void *handle)
+{
+	pthread_mutex_lock(&made_lock);
+	int yes = disposed && CFSetContainsValue(disposed, handle);
+	pthread_mutex_unlock(&made_lock);
+	return yes;
+}
 static NSWindow *cocoa_window(void *handle)
 {
 	if (is_made(handle)) return (NSWindow *)handle;
+	if (is_disposed(handle)) {
+		static int said;
+		if (!said++) LOG("a window call on a disposed window (%p): it fails\n", handle);
+		return nil;
+	}
 	id object = (id)handle;		// a window the program got from Cocoa
 	return handle && [object isKindOfClass:[NSWindow class]] ? object : nil;
 }
@@ -104,8 +119,9 @@ static void w_DisposeWindow(void *handle)
 	if (is_made(handle)) {
 		pthread_mutex_lock(&made_lock);
 		CFSetRemoveValue(made, handle);
+		if (!disposed) disposed = CFSetCreateMutable(NULL, 0, NULL);
+		CFSetAddValue(disposed, handle);	// the window stays allocated (see made)
 		pthread_mutex_unlock(&made_lock);
-		[window release];
 	}
 }
 
