@@ -1639,6 +1639,31 @@ static void t_dispatch_sync(uint32_t *args, struct hres *r)
 	g32 b = A(1);
 	dispatch_sync(host_queue(A(0)), ^{ gcall(U32(b + 12), 1, b); });
 }
+// The function-pointer forms, groups and semaphores. (From the DiRT 3
+// launcher by PipeKnight.)
+static void t_dispatch_async_f(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	g32 context = A(1), function = A(2);
+	dispatch_async(host_queue(A(0)), ^{ gcall(function, 1, context); });
+}
+static void t_dispatch_sync_f(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	g32 context = A(1), function = A(2);
+	dispatch_sync(host_queue(A(0)), ^{ gcall(function, 1, context); });
+}
+static void t_dispatch_group_async(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	dispatch_group_t group = hobj_unwrap(A(0));
+	g32 b = block_copy(A(2));
+	dispatch_group_async(group, host_queue(A(1)), ^{ gcall(U32(b + 12), 1, b); block_release(b); });
+}
+// (the dispatch_object_t argument is a union the generic caller cannot pass)
+static dispatch_semaphore_t w_dispatch_semaphore_create(int32_t value) { return dispatch_semaphore_create(value); }
+static void w_dispatch_release(void *object) { dispatch_release((dispatch_object_t)object); }
+static void w_dispatch_retain(void *object) { dispatch_retain((dispatch_object_t)object); }
 static void t_dispatch_get_main_queue(uint32_t *args, struct hres *r) { (void)args; RET(main_q); }
 
 // ---- AppKit / Foundation constants ------------------------------------------------
@@ -1686,6 +1711,17 @@ static struct hfn objc_fns[] = {
 	R("__Block_copy", t_Block_copy), R("__Block_release", t_Block_release),
 	D("__dispatch_main_q", 128, init_main_q), R("_dispatch_get_main_queue", t_dispatch_get_main_queue),
 	R("_dispatch_async", t_dispatch_async), R("_dispatch_sync", t_dispatch_sync),
+	R("_dispatch_async_f", t_dispatch_async_f), R("_dispatch_sync_f", t_dispatch_sync_f),
+	G("_dispatch_get_global_queue", dispatch_get_global_queue, "o:iu"),
+	G("_dispatch_queue_create", dispatch_queue_create, "o:po"),
+	G("_dispatch_group_create", dispatch_group_create, "o:"),
+	R("_dispatch_group_async", t_dispatch_group_async),
+	G("_dispatch_group_wait", dispatch_group_wait, "i:ol"),
+	G("_dispatch_semaphore_create", w_dispatch_semaphore_create, "o:i"),
+	G("_dispatch_semaphore_wait", dispatch_semaphore_wait, "i:ol"),
+	G("_dispatch_semaphore_signal", dispatch_semaphore_signal, "i:o"),
+	G("_dispatch_time", dispatch_time, "l:ll"),
+	G("_dispatch_release", w_dispatch_release, "v:o"), G("_dispatch_retain", w_dispatch_retain, "v:o"),
 	NSC(NSApplicationDidBecomeActiveNotification), NSC(NSApplicationDidHideNotification),
 	NSC(NSApplicationDidUnhideNotification), NSC(NSApplicationWillUnhideNotification), NSC(NSBackingPropertyOldScaleFactorKey),
 	NSC(NSCurrentLocaleDidChangeNotification), NSC(NSDeviceRGBColorSpace),
