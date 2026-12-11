@@ -537,8 +537,47 @@ static void t_inet_ntop(uint32_t *args, struct hres *r) { RET(inet_ntop((int)A(0
 static uint32_t w_if_nametoindex(const char *n) { return if_nametoindex(n); }
 static int w_socketpair(int d, int t, int p, int *sv) { return socketpair(d, t, p, sv); }
 static int w_sem_init(sem_t *s, int ps, uint32_t v) { return sem_init(s, ps, v); }
-static int w_sem_wait(sem_t *s) { return sem_wait(s); }
-static int w_sem_post(sem_t *s) { return sem_post(s); }
+// Named semaphores live in the host: sem_open hands the guest a small guest
+// cell that stands for the host sem_t, and wait, post and close look it up
+// (other semaphores are guest memory, from sem_init)
+enum { NAMED_SEMS = 64 };
+static struct { g32 g; sem_t *h; } named_sems[NAMED_SEMS];
+static pthread_mutex_t named_sems_lock = PTHREAD_MUTEX_INITIALIZER;
+static sem_t *host_sem(g32 g)
+{
+	sem_t *h = NULL;
+	pthread_mutex_lock(&named_sems_lock);
+	for (int i = 0; i < NAMED_SEMS && !h; i++) if (named_sems[i].g == g) h = named_sems[i].h;
+	pthread_mutex_unlock(&named_sems_lock);
+	return h ? h : (sem_t *)G2H(g);
+}
+static void t_sem_open(uint32_t *args, struct hres *r)
+{
+	// name, oflag, and with O_CREAT: mode (promoted to int), value
+	sem_t *h = sem_open(G2H(A(0)), (int)A(1), (mode_t)A(2), A(3));
+	if (h == SEM_FAILED) { RET(0xffffffffu); return; }
+	g32 g = 0;
+	pthread_mutex_lock(&named_sems_lock);
+	for (int i = 0; i < NAMED_SEMS; i++)
+		if (!named_sems[i].g) { named_sems[i].g = g = gmalloc(4); named_sems[i].h = h; break; }
+	pthread_mutex_unlock(&named_sems_lock);
+	if (!g) { sem_close(h); errno = ENFILE; RET(0xffffffffu); return; }
+	RET(g);
+}
+static void t_sem_close(uint32_t *args, struct hres *r)
+{
+	sem_t *h = NULL;
+	pthread_mutex_lock(&named_sems_lock);
+	for (int i = 0; i < NAMED_SEMS; i++)
+		if (named_sems[i].g == A(0)) { h = named_sems[i].h; gfree(named_sems[i].g); named_sems[i].g = 0; break; }
+	pthread_mutex_unlock(&named_sems_lock);
+	if (!h) { errno = EINVAL; RET(0xffffffffu); return; }
+	RET(sem_close(h));
+}
+static void t_sem_wait(uint32_t *args, struct hres *r) { RET(sem_wait(host_sem(A(0)))); }
+static void t_sem_trywait(uint32_t *args, struct hres *r) { RET(sem_trywait(host_sem(A(0)))); }
+static void t_sem_post(uint32_t *args, struct hres *r) { RET(sem_post(host_sem(A(0)))); }
+static int w_sem_unlink(const char *name) { return sem_unlink(name); }
 static int w_sem_destroy(sem_t *s) { return sem_destroy(s); }
 static int w_poll(struct pollfd *f, uint32_t n, int t) { return poll(f, n, t); }
 static void t_setcancelstate(uint32_t *args, struct hres *r)
@@ -1113,8 +1152,9 @@ static struct hfn legacy_fns[] = {
 	D("_kCFPreferencesCurrentApplication", 4, init_cfprefs_app), D("_in6addr_any", 16, init_in6addr_any),
 	G("_inet_pton", w_inet_pton, "i:ipp"), R("_inet_ntop", t_inet_ntop), G("_if_nametoindex", w_if_nametoindex, "u:p"),
 	G("_socketpair", w_socketpair, "i:iiip"), G("_socketpair$UNIX2003", w_socketpair, "i:iiip"),
-	G("_sem_init", w_sem_init, "i:piu"), G("_sem_wait", w_sem_wait, "i:p"), G("_sem_wait$UNIX2003", w_sem_wait, "i:p"),
-	G("_sem_post", w_sem_post, "i:p"), G("_sem_destroy", w_sem_destroy, "i:p"),
+	G("_sem_init", w_sem_init, "i:piu"), R("_sem_wait", t_sem_wait), R("_sem_wait$UNIX2003", t_sem_wait),
+	R("_sem_post", t_sem_post), G("_sem_destroy", w_sem_destroy, "i:p"), R("_sem_trywait", t_sem_trywait),
+	R("_sem_open", t_sem_open), R("_sem_close", t_sem_close), G("_sem_unlink", w_sem_unlink, "i:p"),
 	G("_poll", w_poll, "i:pui"), G("_poll$UNIX2003", w_poll, "i:pui"),
 	R("_pthread_setcancelstate", t_setcancelstate), R("_pthread_setcancelstate$UNIX2003", t_setcancelstate),
 	R("_pthread_testcancel", t_testcancel), R("_pthread_testcancel$UNIX2003", t_testcancel),
