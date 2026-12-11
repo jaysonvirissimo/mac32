@@ -354,18 +354,33 @@ static void t_IOPMAssertionCreateWithDescription(uint32_t *args, struct hres *r)
 static int w_IOPMAssertionRelease(uint32_t id) { return IOPMAssertionRelease(id); }
 
 // ---- keyboard layout ---------------------------------------------------------------------
-static TISInputSourceRef w_TISCopyCurrentKeyboardLayoutInputSource(void) { return TISCopyCurrentKeyboardLayoutInputSource(); }
-static void *w_TISGetInputSourceProperty(TISInputSourceRef s, CFStringRef k) { return TISGetInputSourceProperty(s, k); }
+// Text Input Sources must be asked on the main thread (on macOS 26 a call from
+// another thread stops the process with SIGILL); the game asks from its own.
+static void *tis_main(void *(^f)(void))
+{
+	if ([NSThread isMainThread]) return f();
+	__block void *v;
+	dispatch_sync(dispatch_get_main_queue(), ^{ v = f(); });
+	return v;
+}
+static TISInputSourceRef w_TISCopyCurrentKeyboardLayoutInputSource(void) { return tis_main(^{ return (void *)TISCopyCurrentKeyboardLayoutInputSource(); }); }
+static void *w_TISGetInputSourceProperty(TISInputSourceRef s, CFStringRef k) { return tis_main(^{ return TISGetInputSourceProperty(s, k); }); }
 static void init_uchr(g32 a) { U32(a) = hobj_wrap((void *)kTISPropertyUnicodeKeyLayoutData); }
 static void init_ascii_capable(g32 a) { U32(a) = hobj_wrap((void *)kTISPropertyInputSourceIsASCIICapable); }
 static void init_source_changed(g32 a) { U32(a) = hobj_wrap((void *)kTISNotifySelectedKeyboardInputSourceChanged); }
-static TISInputSourceRef w_TISCopyCurrentKeyboardInputSource(void) { return TISCopyCurrentKeyboardInputSource(); }
-static TISInputSourceRef w_TISCopyCurrentASCIICapableKeyboardInputSource(void) { return TISCopyCurrentASCIICapableKeyboardInputSource(); }
+static TISInputSourceRef w_TISCopyCurrentKeyboardInputSource(void) { return tis_main(^{ return (void *)TISCopyCurrentKeyboardInputSource(); }); }
+static TISInputSourceRef w_TISCopyCurrentASCIICapableKeyboardInputSource(void)
+{
+	return tis_main(^{ return (void *)TISCopyCurrentASCIICapableKeyboardInputSource(); });
+}
 static TISInputSourceRef w_TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void)
 {
-	return TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+	return tis_main(^{ return (void *)TISCopyCurrentASCIICapableKeyboardLayoutInputSource(); });
 }
-static OSStatus w_TISSelectInputSource(TISInputSourceRef source) { return TISSelectInputSource(source); }
+static OSStatus w_TISSelectInputSource(TISInputSourceRef source)
+{
+	return (OSStatus)(intptr_t)tis_main(^{ return (void *)(intptr_t)TISSelectInputSource(source); });
+}
 static void t_UCKeyTranslate(uint32_t *args, struct hres *r)
 {
 	UniCharCount len = 0;
@@ -383,7 +398,7 @@ static g32 kl_layout_handle, kl_uchr;
 static void t_KLGetCurrentKeyboardLayout(uint32_t *args, struct hres *r)
 {
 	if (!A(0)) { RET(paramErr); return; }
-	TISInputSourceRef current = TISCopyCurrentKeyboardLayoutInputSource();
+	TISInputSourceRef current = w_TISCopyCurrentKeyboardLayoutInputSource();
 	if (!current) { RET(paramErr); return; }
 	if (kl_layout && CFEqual(current, kl_layout)) CFRelease(current);
 	else {	// a new layout: kept for the life of the program, as Carbon did
@@ -401,7 +416,7 @@ static void t_KLGetKeyboardLayoutProperty(uint32_t *args, struct hres *r)
 	g32 value = 0;
 	switch (A(1)) {
 	case kl_uchr_data: {
-		CFDataRef data = TISGetInputSourceProperty(layout, kTISPropertyUnicodeKeyLayoutData);
+		CFDataRef data = w_TISGetInputSourceProperty(layout, kTISPropertyUnicodeKeyLayoutData);
 		if (!data) { RET(paramErr); return; }
 		if (!kl_uchr || layout != kl_layout) {
 			value = gmalloc((uint32_t)CFDataGetLength(data));
@@ -413,10 +428,10 @@ static void t_KLGetKeyboardLayoutProperty(uint32_t *args, struct hres *r)
 	case kl_identifier: value = 0; break;		// no KCHR resource ID; 0 is U.S.
 	case kl_kind: value = 2; break;			// kKLuchrKind
 	case kl_localized_name: case kl_name:
-		value = hobj_wrap(TISGetInputSourceProperty(layout, kTISPropertyLocalizedName));
+		value = hobj_wrap(w_TISGetInputSourceProperty(layout, kTISPropertyLocalizedName));
 		break;
 	case kl_language_code: {
-		CFArrayRef languages = TISGetInputSourceProperty(layout, kTISPropertyInputSourceLanguages);
+		CFArrayRef languages = w_TISGetInputSourceProperty(layout, kTISPropertyInputSourceLanguages);
 		if (!languages || !CFArrayGetCount(languages)) { RET(paramErr); return; }
 		value = hobj_wrap((void *)CFArrayGetValueAtIndex(languages, 0));
 		break;
