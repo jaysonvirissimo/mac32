@@ -2,7 +2,7 @@
 CC = clang
 CFLAGS = -arch x86_64 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
          -DGL_SILENCE_DEPRECATION -Wno-missing-field-initializers
-LDFLAGS = -arch x86_64 -lffi -liconv -lz -framework Foundation -framework AppKit -framework Carbon \
+LDFLAGS = -arch x86_64 -lffi -liconv -lz -lbz2 -framework Foundation -framework AppKit -framework Carbon \
           -framework IOKit -framework OpenGL -framework ApplicationServices -framework ImageIO -framework CFNetwork -framework SystemConfiguration -framework CoreText -framework AudioToolbox -framework CoreAudio -framework OpenAL -framework CoreVideo -framework CoreMedia -framework UniformTypeIdentifiers -framework Carbon -framework Security -framework QuartzCore -framework CoreMIDI -framework AudioUnit -Wl,-pagezero_size,0x1000 -Wl,-no_pie -Wl,-image_base,0x200000000 \
           -Wl,-segaddr,__RESERVE,0x1000 -Wl,-segprot,__RESERVE,rwx,---
 SRC = src/main.c src/lowmem.c src/cpu.c src/thunks.c src/libc.c src/format.c \
