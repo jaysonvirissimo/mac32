@@ -10,6 +10,7 @@
 #import <CFNetwork/CFNetwork.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #include "thunks.h"
+#include <pthread.h>
 
 // Boolean / OSErr results: the host leaves junk above the low byte/half
 static int w_CFBooleanGetValue(CFBooleanRef b) { return CFBooleanGetValue(b) ? 1 : 0; }
@@ -112,6 +113,64 @@ static void t_CFUserNotificationDisplayAlert(uint32_t *args, struct hres *r)
 	fprintf(stderr, "[mac32] alert: %s\n  %s\n", h.UTF8String ?: "", m.UTF8String ?: "");
 	if (A(11)) *(uint32_t *)G2H(A(11)) = kCFUserNotificationDefaultResponse;
 	RET(0);
+}
+
+// Display reconfiguration callbacks: the program's function is called from
+// the host's. (From the DiRT 3 launcher by PipeKnight.)
+struct display_callback {
+	g32 function, context;
+	struct display_callback *next;
+};
+static pthread_mutex_t display_callbacks_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct display_callback *display_callbacks;
+
+static void display_changed(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *context)
+{
+	const struct display_callback *callback = context;
+	gcall(callback->function, 3, display, flags, callback->context);
+}
+
+static CGError w_CGDisplayRegisterReconfigurationCallback(g32 function, g32 context)
+{
+	if (!function) return kCGErrorIllegalArgument;
+	pthread_mutex_lock(&display_callbacks_lock);
+	for (struct display_callback *it = display_callbacks; it; it = it->next) {
+		if (it->function == function && it->context == context) {
+			pthread_mutex_unlock(&display_callbacks_lock);
+			return kCGErrorSuccess;
+		}
+	}
+	struct display_callback *callback = malloc(sizeof *callback);
+	if (!callback) {
+		pthread_mutex_unlock(&display_callbacks_lock);
+		return kCGErrorFailure;
+	}
+	*callback = (struct display_callback){ function, context, display_callbacks };
+	CGError status = CGDisplayRegisterReconfigurationCallback(display_changed, callback);
+	if (!status) display_callbacks = callback;
+	else free(callback);
+	pthread_mutex_unlock(&display_callbacks_lock);
+	return status;
+}
+
+static CGError w_CGDisplayRemoveReconfigurationCallback(g32 function, g32 context)
+{
+	pthread_mutex_lock(&display_callbacks_lock);
+	struct display_callback **slot = &display_callbacks;
+	for (; *slot; slot = &(*slot)->next) {
+		struct display_callback *callback = *slot;
+		if (callback->function == function && callback->context == context) {
+			CGError status = CGDisplayRemoveReconfigurationCallback(display_changed, callback);
+			if (!status) {
+				*slot = callback->next;
+				free(callback);
+			}
+			pthread_mutex_unlock(&display_callbacks_lock);
+			return status;
+		}
+	}
+	pthread_mutex_unlock(&display_callbacks_lock);
+	return kCGErrorIllegalArgument;
 }
 
 // CGL: object out-parameters become handles
@@ -612,6 +671,8 @@ static struct hfn apple[] = {
 	G("_CGDisplayIsActive", w_CGDisplayIsActive, "i:u"),
 	G("_CGDisplayPixelsHigh", w_CGDisplayPixelsHigh, "u:u"),
 	G("_CGDisplayPixelsWide", w_CGDisplayPixelsWide, "u:u"),
+	G("_CGDisplayRegisterReconfigurationCallback", w_CGDisplayRegisterReconfigurationCallback, "i:uu"),
+	G("_CGDisplayRemoveReconfigurationCallback", w_CGDisplayRemoveReconfigurationCallback, "i:uu"),
 	G("_CGMainDisplayID", CGMainDisplayID, "u:"),
 	G("_CGDisplayIOServicePort", CGDisplayIOServicePort, "u:u"),
 	G("_CGSetDisplayTransferByTable", CGSetDisplayTransferByTable, "i:uuppp"),
