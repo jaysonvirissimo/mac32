@@ -761,17 +761,23 @@ static void audio_off(void)
 static void t_audio_err(uint32_t *args, struct hres *r) { (void)args; audio_off(); RET(0x77686174); }	// 'what'
 static void t_noop0(uint32_t *args, struct hres *r) { (void)args; RET(0); }
 static void t_curl_fail(uint32_t *args, struct hres *r) { (void)args; RET(2); }	// CURLE_FAILED_INIT
-// ReceiveNextEvent(count, types, timeout, pull, *event): no Carbon events are
-// handed to the program (the Cocoa side takes them), but waiting for one
-// runs the run loop, as it does on a Mac. A program that waits this way for
-// its timers, streams and sockets would otherwise wait for ever.
+// ReceiveNextEvent(count, types, timeout, pull, *event): no event is handed
+// back. On the main thread, waiting takes the next Cocoa event and dispatches
+// it, and its mouse and key events reach the program's Carbon handlers
+// (src/carbon_windows.m), as 32-bit AppKit delivered them. Waiting also runs
+// the run loop, as it does on a Mac: a program that waits this way for its
+// timers, streams and sockets would otherwise wait for ever.
 static void t_ReceiveNextEvent(uint32_t *args, struct hres *r)
 {
 	double timeout;
 	memcpy(&timeout, args + 2, sizeof timeout);
 	// kEventDurationForever (-1): come back now and then; the caller asks again
 	if (timeout < 0 || timeout > 0.25) timeout = 0.25;
-	CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout, true);
+	extern int mac32_dispatch_cocoa_event(double timeout);
+	// the main thread takes Cocoa events, which reach the program as Carbon events
+	int got = mac32_dispatch_cocoa_event(timeout);
+	if (got < 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout, true);
+	else if (!got) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true);
 	if (A(4) && A(5)) *(uint32_t *)G2H(A(5)) = 0;
 	RET(-9875);	// eventLoopTimedOutErr
 }

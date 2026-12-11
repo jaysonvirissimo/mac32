@@ -845,13 +845,22 @@ static void t_GetEventParameter(uint32_t *args, struct hres *r)
 	    GetEventParameter(event, A(1), wanted, &t, 0, NULL, NULL) == noErr)
 		wanted = t;
 	OSStatus rc;
-	if (wanted == typeHIObjectRef || wanted == typeVoidPtr) {
+	if (wanted == typeHIPoint || wanted == typeHISize) {
+		// two CGFloats: doubles on the host, floats for the program
+		CGFloat v[2] = { 0, 0 };
+		if (A(6) && A(4) < 8) { RET(paramErr); return; }
+		rc = GetEventParameter(event, A(1), wanted, &t, sizeof v, &n, v);
+		if (rc == noErr) {
+			if (A(6)) { float *o = G2H(A(6)); o[0] = (float)v[0]; o[1] = (float)v[1]; }
+			n = 8;
+		}
+	} else if (wanted == typeHIObjectRef || wanted == typeVoidPtr || wanted == typeWindowRef) {
 		void *pointer = NULL;
 		if (A(6) && A(4) < sizeof(g32)) { RET(paramErr); return; }
 		rc = GetEventParameter(event, A(1), wanted, &t, sizeof pointer, &n, &pointer);
 		if (rc == noErr) {
 			if (wanted == typeVoidPtr && (uintptr_t)pointer >= LOW_END) { RET(paramErr); return; }
-			if (A(6)) U32(A(6)) = wanted == typeHIObjectRef ? hobj_wrap(pointer) : H2G(pointer);
+			if (A(6)) U32(A(6)) = wanted == typeVoidPtr ? H2G(pointer) : pointer ? hobj_wrap(pointer) : 0;
 			n = sizeof(g32);
 		}
 	} else {

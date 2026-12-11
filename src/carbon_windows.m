@@ -610,6 +610,183 @@ static OSStatus w_HIGetMousePosition(uint32_t space, id object, float *out)
 	return noErr;
 }
 
+
+// ---- Cocoa input as Carbon events ----
+// 32-bit AppKit sent each mouse and key event through the Carbon event
+// dispatcher, so handlers on a window's target (and then the application's)
+// saw them; 64-bit AppKit does not. Once a window has a Carbon target, a local
+// event monitor makes the Carbon event and sends it to the target of the
+// window under the event (the key window for keys), then to the application
+// target if the window did not handle it. A handled key event is not passed on.
+static UInt32 carbon_modifiers(NSEventModifierFlags f)
+{
+	UInt32 m = 0;
+	if (f & NSEventModifierFlagCommand) m |= cmdKey;
+	if (f & NSEventModifierFlagShift) m |= shiftKey;
+	if (f & NSEventModifierFlagCapsLock) m |= alphaLock;
+	if (f & NSEventModifierFlagOption) m |= optionKey;
+	if (f & NSEventModifierFlagControl) m |= controlKey;
+	if (f & NSEventModifierFlagFunction) m |= kEventKeyModifierFnMask;
+	return m;
+}
+static char target_key;
+static OSStatus send_carbon(NSWindow *w, EventRef e)
+{
+	HIObjectRef object = w ? (HIObjectRef)objc_getAssociatedObject(w, &target_key) : NULL;
+	OSStatus s = eventNotHandledErr;
+	if (object) s = SendEventToEventTarget(e, HIObjectGetEventTarget(object));
+	if (s == eventNotHandledErr) s = SendEventToEventTarget(e, GetApplicationEventTarget());
+	return s;
+}
+static EventRef make_mouse_event(NSEvent *ev, NSWindow *w, UInt32 kind)
+{
+	EventRef e = NULL;
+	if (CreateEvent(NULL, kEventClassMouse, kind, GetCurrentEventTime(), kEventAttributeUserEvent, &e)) return NULL;
+	NSPoint p = [NSEvent mouseLocation];
+	HIPoint global = { p.x, main_height() - p.y };
+	SetEventParameter(e, kEventParamMouseLocation, typeHIPoint, sizeof global, &global);
+	if (w) {
+		NSRect frame = w.frame;
+		HIPoint local = { p.x - frame.origin.x, NSMaxY(frame) - p.y };
+		SetEventParameter(e, kEventParamWindowMouseLocation, typeHIPoint, sizeof local, &local);
+		WindowRef ref = (WindowRef)w;
+		SetEventParameter(e, kEventParamWindowRef, typeWindowRef, sizeof ref, &ref);
+	}
+	UInt32 mods = carbon_modifiers(ev.modifierFlags);
+	SetEventParameter(e, kEventParamKeyModifiers, typeUInt32, sizeof mods, &mods);
+	switch (ev.type) {
+	case NSEventTypeScrollWheel: {
+		CGFloat dy = ev.scrollingDeltaY, dx = ev.scrollingDeltaX;
+		if (kind == kEventMouseWheelMoved) {
+			EventMouseWheelAxis axis = fabs(dx) > fabs(dy) ? kEventMouseWheelAxisX : kEventMouseWheelAxisY;
+			SInt32 d = (SInt32)lround(axis == kEventMouseWheelAxisY ? dy : dx);
+			if (!d) d = (axis == kEventMouseWheelAxisY ? dy : dx) > 0 ? 1 : -1;
+			SetEventParameter(e, kEventParamMouseWheelAxis, typeMouseWheelAxis, sizeof axis, &axis);
+			SetEventParameter(e, kEventParamMouseWheelDelta, typeSInt32, sizeof d, &d);
+		} else {
+			SInt32 v = (SInt32)lround(dy), h = (SInt32)lround(dx);
+			SetEventParameter(e, kEventParamMouseWheelSmoothVerticalDelta, typeSInt32, sizeof v, &v);
+			SetEventParameter(e, kEventParamMouseWheelSmoothHorizontalDelta, typeSInt32, sizeof h, &h);
+		}
+		break;
+	}
+	default: {
+		EventMouseButton button = ev.type == NSEventTypeLeftMouseDown || ev.type == NSEventTypeLeftMouseUp ||
+					  ev.type == NSEventTypeLeftMouseDragged ? kEventMouseButtonPrimary
+					: ev.type == NSEventTypeRightMouseDown || ev.type == NSEventTypeRightMouseUp ||
+					  ev.type == NSEventTypeRightMouseDragged ? kEventMouseButtonSecondary
+					: ev.type == NSEventTypeMouseMoved ? 0 : (EventMouseButton)(ev.buttonNumber + 1);
+		if (button) SetEventParameter(e, kEventParamMouseButton, typeMouseButton, sizeof button, &button);
+		UInt32 chord = (UInt32)NSEvent.pressedMouseButtons;
+		SetEventParameter(e, kEventParamMouseChord, typeUInt32, sizeof chord, &chord);
+		if (ev.type != NSEventTypeMouseMoved && kind != kEventMouseDragged) {
+			UInt32 clicks = (UInt32)ev.clickCount;
+			SetEventParameter(e, kEventParamClickCount, typeUInt32, sizeof clicks, &clicks);
+		}
+		HIPoint delta = { ev.deltaX, ev.deltaY };
+		SetEventParameter(e, kEventParamMouseDelta, typeHIPoint, sizeof delta, &delta);
+	}
+	}
+	return e;
+}
+static EventRef make_key_event(NSEvent *ev, UInt32 kind)
+{
+	EventRef e = NULL;
+	if (CreateEvent(NULL, kEventClassKeyboard, kind, GetCurrentEventTime(), kEventAttributeUserEvent, &e)) return NULL;
+	UInt32 mods = carbon_modifiers(ev.modifierFlags), code = ev.keyCode, kbd = LMGetKbdType();
+	SetEventParameter(e, kEventParamKeyModifiers, typeUInt32, sizeof mods, &mods);
+	if (kind != kEventRawKeyModifiersChanged) {
+		SetEventParameter(e, kEventParamKeyCode, typeUInt32, sizeof code, &code);
+		SetEventParameter(e, kEventParamKeyboardType, typeUInt32, sizeof kbd, &kbd);
+		NSString *s = ev.charactersIgnoringModifiers.length ? ev.charactersIgnoringModifiers : ev.characters;
+		unichar u = s.length ? [s characterAtIndex:0] : 0;
+		// kEventParamKeyMacCharCodes: the character in Mac Roman (ASCII and control codes as is)
+		char c = u < 0x80 ? (char)u : 0;
+		if (u >= 0x80) {
+			CFStringRef one = CFStringCreateWithCharacters(NULL, &u, 1);
+			CFIndex used = 0;
+			UInt8 b = 0;
+			if (one) CFStringGetBytes(one, CFRangeMake(0, 1), kCFStringEncodingMacRoman, 0, false, &b, 1, &used);
+			if (one) CFRelease(one);
+			c = (char)b;
+		}
+		// function keys: Cocoa gives private-use characters, Carbon the function-key code
+		if (u >= 0xF700 && u <= 0xF8FF) c = kFunctionKeyCharCode;
+		SetEventParameter(e, kEventParamKeyMacCharCodes, typeChar, 1, &c);
+		if (ev.characters.length) {
+			UniChar buf[8];
+			NSUInteger n = MIN(ev.characters.length, (NSUInteger)8);
+			[ev.characters getCharacters:buf range:NSMakeRange(0, n)];
+			SetEventParameter(e, kEventParamKeyUnicodes, typeUnicodeText, n * sizeof(UniChar), buf);
+		}
+	}
+	return e;
+}
+static NSEvent *event_to_carbon(NSEvent *ev)
+{
+	NSWindow *w = ev.window;
+	UInt32 kind = 0;
+	EventRef e = NULL;
+	switch (ev.type) {
+	case NSEventTypeLeftMouseDown: case NSEventTypeRightMouseDown: case NSEventTypeOtherMouseDown: kind = kEventMouseDown; break;
+	case NSEventTypeLeftMouseUp: case NSEventTypeRightMouseUp: case NSEventTypeOtherMouseUp: kind = kEventMouseUp; break;
+	case NSEventTypeMouseMoved: kind = kEventMouseMoved; break;
+	case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: kind = kEventMouseDragged; break;
+	case NSEventTypeScrollWheel: kind = kEventMouseWheelMoved; break;
+	case NSEventTypeKeyDown: kind = ev.isARepeat ? kEventRawKeyRepeat : kEventRawKeyDown; break;
+	case NSEventTypeKeyUp: kind = kEventRawKeyUp; break;
+	case NSEventTypeFlagsChanged: kind = kEventRawKeyModifiersChanged; break;
+	default: return ev;
+	}
+	int key = ev.type == NSEventTypeKeyDown || ev.type == NSEventTypeKeyUp || ev.type == NSEventTypeFlagsChanged;
+	if (key) w = NSApp.keyWindow ? NSApp.keyWindow : w;
+	if (!w || !objc_getAssociatedObject(w, &target_key)) return ev;	// not a window of the program's Carbon code
+	e = key ? make_key_event(ev, kind) : make_mouse_event(ev, w, kind);
+	if (!e) return ev;
+	OSStatus s = send_carbon(w, e);
+	if (ev.type == NSEventTypeScrollWheel) {	// the smooth form too, as on a Mac
+		EventRef smooth = make_mouse_event(ev, w, kEventMouseScroll);
+		if (smooth) { send_carbon(w, smooth); ReleaseEvent(smooth); }
+	}
+	ReleaseEvent(e);
+	return key && s == noErr ? nil : ev;
+}
+static void watch_input(NSWindow *w)
+{
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		void (^install)(void) = ^{
+			[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
+				NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp |
+				NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged |
+				NSEventMaskOtherMouseDragged | NSEventMaskScrollWheel | NSEventMaskKeyDown | NSEventMaskKeyUp |
+				NSEventMaskFlagsChanged handler:^NSEvent *(NSEvent *ev) { return event_to_carbon(ev); }];
+		};
+		if ([NSThread isMainThread]) install();
+		else dispatch_async(dispatch_get_main_queue(), install);
+	});
+	if ([w isKindOfClass:[NSWindow class]]) {
+		if ([NSThread isMainThread]) w.acceptsMouseMovedEvents = YES;
+		else dispatch_async(dispatch_get_main_queue(), ^{ w.acceptsMouseMovedEvents = YES; });
+	}
+}
+
+// Wait for and dispatch one Cocoa event on the main thread: what a Carbon
+// program waiting in ReceiveNextEvent gets from 32-bit AppKit, where the event
+// goes through the Carbon dispatcher (event_to_carbon here). Returns 1 if an
+// event came, 0 if none came in time, -1 off the main thread (nothing done).
+int mac32_dispatch_cocoa_event(double timeout)
+{
+	if (![NSThread isMainThread]) return -1;
+	@autoreleasepool {
+		NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:timeout]
+						    inMode:NSDefaultRunLoopMode dequeue:YES];
+		if (!ev) return 0;
+		[NSApp sendEvent:ev];
+		return 1;
+	}
+}
+
 // ---- event targets: HIObjects that stand for a window or view ----
 static OSStatus target_lifecycle(EventHandlerCallRef call, EventRef event, void *context)
 {
@@ -620,7 +797,6 @@ static OSStatus target_lifecycle(EventHandlerCallRef call, EventRef event, void 
 static EventTargetRef carbon_target(id owner)
 {
 	if (!owner) return NULL;
-	static char target_key;
 	HIObjectRef object = (HIObjectRef)objc_getAssociatedObject(owner, &target_key);
 	if (!object) {
 		static dispatch_once_t once;
@@ -636,6 +812,7 @@ static EventTargetRef carbon_target(id owner)
 		if (status != noErr || HIObjectCreate(class_id, NULL, &object) != noErr) return NULL;
 		objc_setAssociatedObject(owner, &target_key, (id)object, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 		CFRelease(object);
+		if ([owner isKindOfClass:[NSWindow class]]) watch_input(owner);
 	}
 	return HIObjectGetEventTarget(object);
 }
