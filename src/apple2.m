@@ -10,6 +10,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 #include <mach/mach.h>
+#import <Security/Security.h>
 #include <stdatomic.h>
 #include "thunks.h"
 
@@ -434,6 +435,9 @@ static struct hfn apple2_fns[] = {
 	G("_CFRunLoopStop", CFRunLoopStop, "v:o"), G("_CFRunLoopWakeUp", CFRunLoopWakeUp, "v:o"),
 	D("_kCFRunLoopDefaultMode", 4, init_rlmode), D("_kCFRunLoopCommonModes", 4, init_rlcommon),
 	G("_CFRunLoopRemoveSource", CFRunLoopRemoveSource, "v:ooo"),
+	// code signing: the answers are about the mac32 process the program runs in
+	G("_SecRequirementCreateWithString", SecRequirementCreateWithString, "i:ouO"),
+	G("_SecCodeCopySelf", SecCodeCopySelf, "i:uO"), G("_SecCodeCheckValidity", SecCodeCheckValidity, "i:ouo"),
 	R("_CFAllocatorCreate", t_CFAllocatorCreate),
 	G("_CFAllocatorAllocate", w_CFAllocatorAllocate, "u:oiu"),
 	G("_CFAllocatorReallocate", w_CFAllocatorReallocate, "u:ouiu"),
