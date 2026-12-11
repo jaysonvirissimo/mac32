@@ -36,3 +36,6 @@ extern OSStatus GetMenuItemProperty(MenuRef menu, MenuItemIndex item, OSType pro
 extern OSErr SetMenuItemCommandKey(MenuRef inMenu, MenuItemIndex inItem, Boolean inSetVirtualKey, UInt16 inKey);
 extern OSErr SetMenuItemModifiers(MenuRef inMenu, MenuItemIndex inItem, UInt8 inModifiers);
 extern void SetItemMark(MenuRef theMenu, MenuItemIndex item, CharParameter markChar);
+
+// Carbon events, declared for 32-bit only now
+extern OSStatus InstallStandardEventHandler(EventTargetRef inTarget);

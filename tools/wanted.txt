@@ -380,6 +380,7 @@ IncrementAtomic
 InsertMenuItemTextWithCFString
 InstallEventLoopTimer
 InstallReceiveHandler
+InstallStandardEventHandler
 InstallTrackingHandler
 InvalWindowRgn
 IsMenuItemEnabled

@@ -88,6 +88,7 @@ static struct hfn carbon[] = {
 	G("_IOServiceClose", IOServiceClose, "i:u"),
 	G("_IncrementAtomic", IncrementAtomic, "i:p"),
 	G("_InsertMenuItemTextWithCFString", InsertMenuItemTextWithCFString, "i:oouuu"),
+	G("_InstallStandardEventHandler", InstallStandardEventHandler, "i:o"),
 	G("_IsMenuItemEnabled", IsMenuItemEnabled, "b:ou"),
 	G("_LSCopyAllHandlersForURLScheme", LSCopyAllHandlersForURLScheme, "o:o"),
 	G("_LSCopyApplicationForMIMEType", LSCopyApplicationForMIMEType, "i:ouO"),
