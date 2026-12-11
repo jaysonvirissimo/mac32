@@ -448,6 +448,43 @@ static id w_GetWindowGroup(void *handle) { return objc_getAssociatedObject(cocoa
 static OSStatus w_BeginAppModalStateForWindow(void *handle) { return cocoa_window(handle) ? noErr : paramErr; }
 static OSStatus w_EndAppModalStateForWindow(void *handle) { return cocoa_window(handle) ? noErr : paramErr; }
 
+// HIGetMousePosition: global spaces have the top left origin; window space is
+// the window structure, view space the view (both y down)
+static OSStatus w_HIGetMousePosition(uint32_t space, id object, float *out)
+{
+	if (!out) return paramErr;
+	__block NSPoint p;
+	__block OSStatus status = noErr;
+	on_main(^{
+		p = [NSEvent mouseLocation];
+		switch (space) {
+		case kHICoordSpace72DPIGlobal: case kHICoordSpaceScreenPixel:
+			p.y = main_height() - p.y;
+			break;
+		case kHICoordSpaceWindow: {
+			NSWindow *w = cocoa_window((void *)object);
+			if (!w) { status = paramErr; break; }
+			NSRect frame = w.frame;
+			p = NSMakePoint(p.x - frame.origin.x, NSMaxY(frame) - p.y);
+			break;
+		}
+		case kHICoordSpaceView: {
+			NSView *v = [object isKindOfClass:[NSView class]] ? object : nil;
+			if (!v.window) { status = paramErr; break; }
+			p = [v convertPoint:[v.window convertPointFromScreen:p] fromView:nil];
+			if (!v.isFlipped) p.y = v.bounds.size.height - p.y;
+			break;
+		}
+		default:
+			status = paramErr;
+		}
+	});
+	if (status) return status;
+	out[0] = (float)p.x;
+	out[1] = (float)p.y;
+	return noErr;
+}
+
 // ---- event targets: HIObjects that stand for a window or view ----
 static OSStatus target_lifecycle(EventHandlerCallRef call, EventRef event, void *context)
 {
@@ -553,6 +590,7 @@ static struct hfn carbon_windows_fns[] = {
 	G("_SetWindowGroupLevel", w_SetWindowGroupLevel, "i:oi"), G("_GetWindowGroup", w_GetWindowGroup, "o:o"),
 	G("_BeginAppModalStateForWindow", w_BeginAppModalStateForWindow, "i:o"),
 	G("_EndAppModalStateForWindow", w_EndAppModalStateForWindow, "i:o"),
+	G("_HIGetMousePosition", w_HIGetMousePosition, "i:uop"),
 	G("_HIWindowChangeAvailability", w_HIWindowChangeAvailability, "i:ouu"),
 	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupr"),
 	G("_HIWindowFindAtLocation", w_HIWindowFindAtLocation, "i:puouOpp"),
