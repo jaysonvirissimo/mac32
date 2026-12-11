@@ -14,6 +14,7 @@
 
 // Boolean / OSErr results: the host leaves junk above the low byte/half
 static int w_CFBooleanGetValue(CFBooleanRef b) { return CFBooleanGetValue(b) ? 1 : 0; }
+static CFStringRef w_CSCopyUserName(int short_name) { return CSCopyUserName(short_name != 0); }
 static int w_Gestalt(uint32_t sel, int32_t *resp) { SInt32 v = 0; OSErr e = Gestalt(sel, &v); if (resp) *resp = v; return e; }
 // The launcher brings itself forward with the old Carbon call, which modern
 // macOS ignores; ask AppKit as well.
@@ -692,7 +693,7 @@ static struct hfn apple[] = {
 	G("_IOServiceGetMatchingService", IOServiceGetMatchingService, "u:uo"), G("_IOServiceNameMatching", IOServiceNameMatching, "o:p"),
 	G("_IOBSDNameMatching", IOBSDNameMatching, "o:uup"),
 	// Carbon
-	G("_Gestalt", w_Gestalt, "i:up"),
+	G("_Gestalt", w_Gestalt, "i:up"), G("_CSCopyUserName", w_CSCopyUserName, "o:i"),
 	G("_GetCurrentEventButtonState", w_GetCurrentEventButtonState, "u:"),
 	G("_GetCurrentKeyModifiers", GetCurrentKeyModifiers, "u:"),
 	G("_SetFrontProcess", w_SetFrontProcess, "i:p"),
