@@ -704,6 +704,128 @@ static int w_SameProcess(const ProcessSerialNumber *a, const ProcessSerialNumber
 static CFDictionaryRef w_ProcessInformationCopyDictionary(const ProcessSerialNumber *p, uint32_t m) { return ProcessInformationCopyDictionary(p, m); }
 static int w_SetEventParameter(EventRef e, uint32_t name, uint32_t type, uint32_t size, const void *data) { return SetEventParameter(e, name, type, size, data); }
 
+// ---- Process Manager -------------------------------------------------------
+// GetProcessInformation fills a record whose i386 layout has 4-byte pointers
+// and, for the application, an FSSpec (volume, parent folder, Pascal name)
+// that the host no longer makes. A program asking about itself is told about
+// its own executable and bundle, not about mac32. (From the DiRT 3 launcher
+// by PipeKnight.)
+struct process_info32 {
+	uint32_t length;
+	g32 name;
+	ProcessSerialNumber number;
+	uint32_t type, signature, mode;
+	g32 location;
+	uint32_t size, free_mem;
+	ProcessSerialNumber launcher;
+	uint32_t launch_date, active_time;
+	g32 app_spec;
+	uint32_t temp_mem, purgeable_temp_mem;
+};
+
+static OSErr encode_process_spec(const FSRef *ref, g32 out)
+{
+	FSCatalogInfo catalog = {0};
+	HFSUniStr255 name;
+	OSErr status = FSGetCatalogInfo(ref, kFSCatInfoVolume | kFSCatInfoParentDirID,
+		&catalog, &name, NULL, NULL);
+	if (status) return status;
+	CFStringRef string = CFStringCreateWithCharacters(NULL, name.unicode, name.length);
+	if (!string) return memFullErr;
+	unsigned char *spec = G2H(out);
+	Boolean ok = CFStringGetPascalString(string, spec + 6, 64, kCFStringEncodingMacRoman);
+	CFRelease(string);
+	if (!ok) return paramErr;
+	memcpy(spec, &catalog.volume, 2);
+	memcpy(spec + 2, &catalog.parentDirID, 4);
+	return noErr;
+}
+
+static void t_FSGetCatalogInfo(uint32_t *args, struct hres *r)
+{
+	// ref, whichInfo, *catalogInfo, *outName, *fsSpec, *parentRef
+	FSCatalogInfo info = {0};
+	const FSRef *ref = G2H(A(0));
+	OSStatus status = FSGetCatalogInfo(ref, A(1), A(2) ? &info : NULL,
+		G2H(A(3)), NULL, G2H(A(5)));
+	if (status == noErr && A(4)) status = encode_process_spec(ref, A(4));
+	if (status == noErr && A(2)) {
+		// The i386 record has a 16-byte permission field, with a 4-byte
+		// FSFileSecurityRef in its last word; the host one has 20 bytes.
+		unsigned char *out = G2H(A(2));
+		const size_t permissions = offsetof(FSCatalogInfo, permissions);
+		const size_t tail = offsetof(FSCatalogInfo, finderInfo);
+		g32 security = A(1) & kFSCatInfoFSFileSecurityRef ? hobj_wrap(info.permissions.fileSec) : 0;
+		memcpy(out, &info, permissions + 12);
+		memcpy(out + permissions + 12, &security, sizeof security);
+		memcpy(out + permissions + 16, (const unsigned char *)&info + tail, sizeof info - tail);
+	}
+	RET(status);
+}
+
+static void t_GetProcessInformation(uint32_t *args, struct hres *r)
+{
+	const ProcessSerialNumber *psn = A(0) ? G2H(A(0)) : NULL;
+	struct process_info32 *guest = A(1) ? G2H(A(1)) : NULL;
+	const uint32_t ordinary = offsetof(struct process_info32, temp_mem);
+	if (!psn || !guest || (guest->length != ordinary && guest->length != sizeof *guest)) {
+		RET(paramErr);
+		return;
+	}
+	Str31 name;
+	FSRef app;
+	ProcessInfoExtendedRec host = {
+		.processInfoLength = guest->length == ordinary ? sizeof(ProcessInfoRec) : sizeof host,
+		.processName = guest->name ? name : NULL,
+		.processAppRef = guest->app_spec ? &app : NULL,
+	};
+	OSErr status = GetProcessInformation(psn, (ProcessInfoRec *)&host);
+	if (status) { RET(status); return; }
+
+	extern void *guest_main_cfbundle(void);
+	Boolean self = psn->highLongOfPSN == 0 && psn->lowLongOfPSN == kCurrentProcess;
+	if (self && guest->name) {
+		const char *path = macho_image_name(0);
+		const char *leaf = path ? strrchr(path, '/') : NULL;
+		if (leaf) {
+			size_t length = strnlen(leaf + 1, sizeof name - 1);
+			name[0] = (unsigned char)length;
+			memcpy(name + 1, leaf + 1, length);
+		}
+	}
+	CFBundleRef bundle = self ? guest_main_cfbundle() : NULL;
+	if (bundle) {
+		CFBundleGetPackageInfo(bundle, &host.processType, &host.processSignature);
+		if (guest->app_spec) {
+			CFURLRef url = CFBundleCopyBundleURL(bundle);
+			if (url) {
+				CFURLGetFSRef(url, &app);
+				CFRelease(url);
+			}
+		}
+	}
+	if (guest->app_spec && (status = encode_process_spec(&app, guest->app_spec))) {
+		RET(status);
+		return;
+	}
+	if (guest->name) memcpy(G2H(guest->name), name, (size_t)name[0] + 1);
+	guest->number = host.processNumber;
+	guest->type = host.processType;
+	guest->signature = host.processSignature;
+	guest->mode = host.processMode;
+	guest->location = (uintptr_t)host.processLocation < LOW_END ? H2G(host.processLocation) : 0;
+	guest->size = host.processSize;
+	guest->free_mem = host.processFreeMem;
+	guest->launcher = host.processLauncher;
+	guest->launch_date = host.processLaunchDate;
+	guest->active_time = host.processActiveTime;
+	if (guest->length == sizeof *guest) {
+		guest->temp_mem = host.processTempMemTotal;
+		guest->purgeable_temp_mem = host.processPurgeableTempMemTotal;
+	}
+	RET(noErr);
+}
+
 static struct hfn legacy_fns[] = {
 	R("_tcgetattr", t_tcgetattr), R("_tcsetattr", t_tcsetattr),
 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
@@ -714,6 +836,7 @@ static struct hfn legacy_fns[] = {
 	G("_RemoveEventHandler", w_RemoveEventHandler, "i:o"), G("_CallNextEventHandler", w_CallNextEventHandler, "i:oo"),
 	G("_GetFrontProcess", w_GetFrontProcess, "i:p"), G("_SameProcess", w_SameProcess, "i:ppp"),
 	G("_ProcessInformationCopyDictionary", w_ProcessInformationCopyDictionary, "o:pu"),
+	R("_GetProcessInformation", t_GetProcessInformation), R("_FSGetCatalogInfo", t_FSGetCatalogInfo),
 	R("_GetEventParameter", t_GetEventParameter), G("_SetEventParameter", w_SetEventParameter, "i:ouuup"),
 	G("_geteuid", w_geteuid, "u:"), G("_getgid", w_getgid, "u:"), G("_getegid", w_getegid, "u:"), G("_setuid", w_setuid, "i:u"),
 	G("_stpcpy", w_stpcpy, "u:up"), R("_strsep", t_strsep),
