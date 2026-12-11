@@ -707,6 +707,10 @@ static struct hfn libc3[] = {
 	// curl (server browser / news): not available yet
 	R("_curl_global_init", t_noop0), R("_curl_easy_init", t_noop0), R("_curl_easy_cleanup", t_noop0),
 	R("_curl_easy_setopt", t_curl_fail), R("_curl_easy_perform", t_curl_fail), R("_curl_easy_getinfo", t_curl_fail),
+	// Resource Manager lookups by index: a handle from the host would be a
+	// 64-bit address, and programs run by mac32 have their resources in their
+	// bundle, not in a resource fork. No resource is found (a NULL handle).
+	R("_GetIndResource", t_noop0), R("_Get1IndResource", t_noop0), R("_ReleaseResource", t_noop0),
 	// Carbon event/window calls: the Cocoa launcher drives events, so report "no events"
 	R("_ReceiveNextEvent", t_event_timeout),
 	R("_ConvertEventRefToEventRecord", t_noop0), R("_AEProcessAppleEvent", t_noop0),
