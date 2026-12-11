@@ -601,6 +601,14 @@ static struct hfn apple2_fns[] = {
 	G("_CVDisplayLinkRelease", w_CVDisplayLinkRelease, "v:o"),
 
 	G("_IOHIDManagerCreate", w_IOHIDManagerCreate, "o:pu"),
+	// devices, elements and values: none reach the program (no devices are shown)
+	// but the calls are bound, and type IDs answer CFGetTypeID comparisons
+	G("_IOHIDManagerGetTypeID", IOHIDManagerGetTypeID, "u:"), G("_IOHIDDeviceGetProperty", IOHIDDeviceGetProperty, "o:oo"),
+	G("_IOHIDDeviceUnscheduleFromRunLoop", IOHIDDeviceUnscheduleFromRunLoop, "v:ooo"),
+	G("_IOHIDElementGetCookie", IOHIDElementGetCookie, "u:o"), G("_IOHIDElementGetDevice", IOHIDElementGetDevice, "o:o"),
+	G("_IOHIDElementGetUsage", IOHIDElementGetUsage, "u:o"), G("_IOHIDElementGetUsagePage", IOHIDElementGetUsagePage, "u:o"),
+	G("_IOHIDValueGetElement", IOHIDValueGetElement, "o:o"), G("_IOHIDValueGetIntegerValue", IOHIDValueGetIntegerValue, "i:o"),
+	G("_IOHIDValueGetTimeStamp", IOHIDValueGetTimeStamp, "l:o"),
 	G("_IOHIDManagerSetDeviceMatchingMultiple", w_IOHIDManagerSetDeviceMatchingMultiple, "v:oo"),
 	R("_IOHIDManagerRegisterDeviceMatchingCallback", t_nothing),
 	R("_IOHIDManagerRegisterDeviceRemovalCallback", t_nothing), R("_IOHIDManagerRegisterInputValueCallback", t_nothing),
