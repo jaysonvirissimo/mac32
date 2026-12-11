@@ -18,6 +18,21 @@
 static float F32(uint32_t w) { float f; memcpy(&f, &w, 4); return f; }
 
 // ---- CoreFoundation -----------------------------------------------------------
+// A function found by name in a system bundle is 64-bit code the program
+// cannot call. It gets the bridge for that function, if there is one and
+// the bundle really has the function. (From the DiRT 3 launcher by PipeKnight.)
+static g32 w_CFBundleGetFunctionPointerForName(CFBundleRef bundle, CFStringRef function)
+{
+	char symbol[512] = "_";
+	if (!bundle || !function || !CFStringGetCString(function, symbol + 1, sizeof symbol - 1, kCFStringEncodingUTF8))
+		return 0;
+	g32 thunk = host_lookup(symbol);
+	if (thunk && CFBundleGetFunctionPointerForName(bundle, function))
+		return thunk;
+	LOG("CFBundle: no guest-callable function %s\n", symbol + 1);
+	return 0;
+}
+
 // CFAllocatorCreate: CoreFoundation gets host callbacks that call the
 // program's own. The program's context is copied, since CoreFoundation
 // keeps using it after the call returns. (From the DiRT 3 launcher by
@@ -453,6 +468,7 @@ static struct hfn apple2_fns[] = {
 	G("_CFAllocatorReallocate", w_CFAllocatorReallocate, "u:ouiu"),
 	G("_CFAllocatorDeallocate", w_CFAllocatorDeallocate, "v:ou"),
 	G("_CFBundleGetInfoDictionary", CFBundleGetInfoDictionary, "o:o"),
+	G("_CFBundleGetFunctionPointerForName", w_CFBundleGetFunctionPointerForName, "u:oo"),
 	// a real event tap needs the Accessibility permission, which mac32 does not
 	// have: return no tap, as macOS does (SDL copes; VLC 1.1's media keys assert).
 	// MAC32_FAKE_EVENT_TAP=1 hands out a port that never fires instead.
