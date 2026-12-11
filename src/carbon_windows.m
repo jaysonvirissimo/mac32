@@ -767,6 +767,50 @@ static NSEvent *event_to_carbon(NSEvent *ev)
 	ReleaseEvent(e);
 	return key && s == noErr ? nil : ev;
 }
+// Carbon sent a window's handlers kEventWindowBoundsChanged when it moved or
+// changed size, whoever moved it, and kEventWindowActivated/Deactivated with
+// the key state. Programs keep their own copy of the window's place from these
+// (Deus Ex: Human Revolution turns pointer positions into window positions with
+// it). They are sent after the call that caused them has returned: the
+// program's thread may be waiting in that call.
+static void send_window_event(NSWindow *w, UInt32 kind, UInt32 attributes)
+{
+	if (![w isKindOfClass:[NSWindow class]] || !objc_getAssociatedObject(w, &target_key)) return;
+	[w retain];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		EventRef e = NULL;
+		if (objc_getAssociatedObject(w, &target_key) &&
+		    !CreateEvent(NULL, kEventClassWindow, kind, GetCurrentEventTime(), kEventAttributeUserEvent, &e)) {
+			WindowRef ref = (WindowRef)w;
+			SetEventParameter(e, kEventParamDirectObject, typeWindowRef, sizeof ref, &ref);
+			if (kind == kEventWindowBoundsChanged) {
+				CGRect c = to_carbon(w.frame);
+				Rect r = { (short)c.origin.y, (short)c.origin.x, (short)CGRectGetMaxY(c), (short)CGRectGetMaxX(c) };
+				SetEventParameter(e, kEventParamAttributes, typeUInt32, sizeof attributes, &attributes);
+				SetEventParameter(e, kEventParamCurrentBounds, typeQDRectangle, sizeof r, &r);
+			}
+			send_carbon(w, e);
+			ReleaseEvent(e);
+		}
+		[w release];
+	});
+}
+static void watch_windows(void)
+{
+	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+	[center addObserverForName:NSWindowDidMoveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		send_window_event(n.object, kEventWindowBoundsChanged, kWindowBoundsChangeOriginChanged);
+	}];
+	[center addObserverForName:NSWindowDidResizeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		send_window_event(n.object, kEventWindowBoundsChanged, kWindowBoundsChangeSizeChanged | kWindowBoundsChangeOriginChanged);
+	}];
+	[center addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		send_window_event(n.object, kEventWindowActivated, 0);
+	}];
+	[center addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		send_window_event(n.object, kEventWindowDeactivated, 0);
+	}];
+}
 static void watch_input(NSWindow *w)
 {
 	static dispatch_once_t once;
@@ -780,6 +824,7 @@ static void watch_input(NSWindow *w)
 		};
 		if ([NSThread isMainThread]) install();
 		else dispatch_async(dispatch_get_main_queue(), install);
+		watch_windows();
 	});
 	if ([w isKindOfClass:[NSWindow class]]) {
 		if ([NSThread isMainThread]) w.acceptsMouseMovedEvents = YES;
