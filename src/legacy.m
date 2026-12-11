@@ -816,6 +816,13 @@ static void t_CreateEvent(uint32_t *args, struct hres *r)
 }
 static void w_ReleaseEvent(EventRef event) { if (event) ReleaseEvent(event); }
 
+// FindFolder answers with a volume number (2 bytes) and a folder ID (4 bytes),
+// which have the same sizes on the host. (From the DiRT 3 launcher by PipeKnight.)
+static int w_FindFolder(int32_t volume, uint32_t folder, uint32_t create, int16_t *out_volume, int32_t *out_directory)
+{
+	return FindFolder((FSVolumeRefNum)volume, folder, create != 0, out_volume, out_directory);
+}
+
 // ---- Process Manager -------------------------------------------------------
 // GetProcessInformation fills a record whose i386 layout has 4-byte pointers
 // and, for the application, an FSSpec (volume, parent folder, Pascal name)
@@ -956,6 +963,7 @@ static struct hfn legacy_fns[] = {
 	G("_RemoveEventHandler", w_RemoveEventHandler, "i:o"), G("_CallNextEventHandler", w_CallNextEventHandler, "i:oo"),
 	G("_GetFrontProcess", w_GetFrontProcess, "i:p"), G("_SameProcess", w_SameProcess, "i:ppp"),
 	G("_ProcessInformationCopyDictionary", w_ProcessInformationCopyDictionary, "o:pu"),
+	G("_FindFolder", w_FindFolder, "i:iuupp"),
 	R("_GetProcessInformation", t_GetProcessInformation), R("_FSGetCatalogInfo", t_FSGetCatalogInfo),
 	R("_GetEventParameter", t_GetEventParameter), G("_SetEventParameter", w_SetEventParameter, "i:ouuup"),
 	G("_geteuid", w_geteuid, "u:"), G("_getgid", w_getgid, "u:"), G("_getegid", w_getegid, "u:"), G("_setuid", w_setuid, "i:u"),
