@@ -80,7 +80,6 @@ static struct hfn carbon[] = {
 	G("_GetMenuItemHierarchicalMenu", GetMenuItemHierarchicalMenu, "i:ouO"),
 	G("_GetMenuItemProperty", GetMenuItemProperty, "i:ouuuuWp"),
 	G("_GetNextProcess", GetNextProcess, "i:p"),
-	G("_GetProcessBundleLocation", GetProcessBundleLocation, "i:pp"),
 	G("_GetProcessPID", GetProcessPID, "i:pp"),
 	G("_GetThemeMetric", GetThemeMetric, "i:up"),
 	G("_HIThemeDrawFocusRect", HIThemeDrawFocusRect, "i:rBou"),

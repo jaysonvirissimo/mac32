@@ -1331,6 +1331,7 @@ void set_guest_bundle(const char *path)
 	method_setImplementation(class_getClassMethod([NSBundle class], @selector(mainBundle)), (IMP)main_bundle_imp);
 	LOG("main bundle is now %s\n", path);
 }
+Boolean guest_has_bundle(void) { return guest_bundle != nil; }
 void *guest_main_cfbundle(void)
 {
 	if (!guest_bundle) return (void *)CFBundleGetMainBundle();

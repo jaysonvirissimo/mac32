@@ -882,6 +882,32 @@ static void t_FSGetCatalogInfo(uint32_t *args, struct hres *r)
 	RET(status);
 }
 
+// GetProcessBundleLocation for this process is the program's bundle, not
+// mac32's (for a program without one, its executable). Feral games look for
+// their data folder next to it.
+static void t_GetProcessBundleLocation(uint32_t *args, struct hres *r)
+{
+	const ProcessSerialNumber *psn = A(0) ? G2H(A(0)) : NULL;
+	FSRef *location = A(1) ? G2H(A(1)) : NULL;
+	if (!psn || !location) { RET(paramErr); return; }
+	ProcessSerialNumber me = { 0, kCurrentProcess };
+	Boolean self = psn->highLongOfPSN == 0 && psn->lowLongOfPSN == kCurrentProcess;
+	if (!self && !GetCurrentProcess(&me)) SameProcess(psn, &me, &self);
+	if (!self) { RET(GetProcessBundleLocation(psn, location)); return; }
+
+	extern void *guest_main_cfbundle(void);
+	extern Boolean guest_has_bundle(void);
+	CFURLRef url = NULL;
+	if (guest_has_bundle()) url = CFBundleCopyBundleURL(guest_main_cfbundle());
+	else {
+		const char *path = macho_image_name(0);
+		if (path) url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+	}
+	Boolean found = url && CFURLGetFSRef(url, location);
+	if (url) CFRelease(url);
+	RET(found ? noErr : fnfErr);
+}
+
 static void t_GetProcessInformation(uint32_t *args, struct hres *r)
 {
 	const ProcessSerialNumber *psn = A(0) ? G2H(A(0)) : NULL;
@@ -964,7 +990,7 @@ static struct hfn legacy_fns[] = {
 	G("_GetFrontProcess", w_GetFrontProcess, "i:p"), G("_SameProcess", w_SameProcess, "i:ppp"),
 	G("_ProcessInformationCopyDictionary", w_ProcessInformationCopyDictionary, "o:pu"),
 	G("_FindFolder", w_FindFolder, "i:iuupp"),
-	R("_GetProcessInformation", t_GetProcessInformation), R("_FSGetCatalogInfo", t_FSGetCatalogInfo),
+	R("_GetProcessInformation", t_GetProcessInformation), R("_GetProcessBundleLocation", t_GetProcessBundleLocation), R("_FSGetCatalogInfo", t_FSGetCatalogInfo),
 	R("_GetEventParameter", t_GetEventParameter), G("_SetEventParameter", w_SetEventParameter, "i:ouuup"),
 	G("_geteuid", w_geteuid, "u:"), G("_getgid", w_getgid, "u:"), G("_getegid", w_getegid, "u:"), G("_setuid", w_setuid, "i:u"),
 	G("_stpcpy", w_stpcpy, "u:up"), R("_strsep", t_strsep),
