@@ -623,7 +623,20 @@ static void audio_off(void)
 static void t_audio_err(uint32_t *args, struct hres *r) { (void)args; audio_off(); RET(0x77686174); }	// 'what'
 static void t_noop0(uint32_t *args, struct hres *r) { (void)args; RET(0); }
 static void t_curl_fail(uint32_t *args, struct hres *r) { (void)args; RET(2); }	// CURLE_FAILED_INIT
-static void t_event_timeout(uint32_t *args, struct hres *r) { (void)args; RET(-9875); }	// eventLoopTimedOutErr
+// ReceiveNextEvent(count, types, timeout, pull, *event): no Carbon events are
+// handed to the program (the Cocoa side takes them), but waiting for one
+// runs the run loop, as it does on a Mac. A program that waits this way for
+// its timers, streams and sockets would otherwise wait for ever.
+static void t_ReceiveNextEvent(uint32_t *args, struct hres *r)
+{
+	double timeout;
+	memcpy(&timeout, args + 2, sizeof timeout);
+	// kEventDurationForever (-1): come back now and then; the caller asks again
+	if (timeout < 0 || timeout > 0.25) timeout = 0.25;
+	CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout, true);
+	if (A(4) && A(5)) *(uint32_t *)G2H(A(5)) = 0;
+	RET(-9875);	// eventLoopTimedOutErr
+}
 
 static struct hfn libc3[] = {
 	G("_socket", socket, "i:iii"), G("_bind", bind, "i:ipu"), G("_connect", connect, "i:ipu"),
@@ -712,7 +725,7 @@ static struct hfn libc3[] = {
 	// bundle, not in a resource fork. No resource is found (a NULL handle).
 	R("_GetIndResource", t_noop0), R("_Get1IndResource", t_noop0), R("_ReleaseResource", t_noop0),
 	// Carbon event/window calls: the Cocoa launcher drives events, so report "no events"
-	R("_ReceiveNextEvent", t_event_timeout),
+	R("_ReceiveNextEvent", t_ReceiveNextEvent),
 	R("_ConvertEventRefToEventRecord", t_noop0), R("_AEProcessAppleEvent", t_noop0),
 	R("_ShowWindow", t_noop0), R("_CollapseWindow", t_noop0), R("_SetUserFocusWindow", t_noop0),
 	R("_InvalWindowRect", t_noop0),
