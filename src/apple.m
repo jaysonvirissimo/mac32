@@ -597,7 +597,8 @@ static struct hfn apple[] = {
 	G("_CGLSetParameter", CGLSetParameter, "i:oup"),
 	G("_CGLGetParameter", CGLGetParameter, "i:oup"),
 	G("_CGLDescribeRenderer", CGLDescribeRenderer, "i:oiup"),
-	G("_CGLFlushDrawable", CGLFlushDrawable, "i:o"),
+	G("_CGLFlushDrawable", CGLFlushDrawable, "i:o"), G("_CGLClearDrawable", CGLClearDrawable, "i:o"),
+	G("_CGLGetShareGroup", CGLGetShareGroup, "o:o"),
 	G("_CGLLockContext", CGLLockContext, "i:o"),
 	G("_CGLUnlockContext", CGLUnlockContext, "i:o"),
 };

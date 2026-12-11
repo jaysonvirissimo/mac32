@@ -1,5 +1,5 @@
 // OpenGL 3.2 core profile: a context, core-only functions (vertex arrays,
-// glGetStringi) and buffer ranges mapped into the program's memory. A write
+// glGetStringi), the context's share group, and buffer ranges mapped into the program's memory. A write
 // to part of a range leaves the rest of the buffer as it was.
 typedef unsigned int GLenum, GLuint, GLbitfield;
 typedef int GLint, GLsizei;
@@ -7,6 +7,8 @@ typedef long GLintptr, GLsizeiptr;
 extern int CGLChoosePixelFormat(const int *attributes, void **pixel_format, GLint *count);
 extern int CGLCreateContext(void *pixel_format, void *share, void **context);
 extern int CGLSetCurrentContext(void *context);
+extern void *CGLGetShareGroup(void *context);
+extern int CGLClearDrawable(void *context);
 extern const unsigned char *glGetString(GLenum);
 extern const unsigned char *glGetStringi(GLenum, GLuint);
 extern void glGetIntegerv(GLenum, GLint *);
@@ -36,6 +38,7 @@ int main(void)
 	GLint count = 0;
 	if (CGLChoosePixelFormat(attributes, &format, &count) || !format) return 1;
 	if (CGLCreateContext(format, 0, &context) || !context || CGLSetCurrentContext(context)) return 2;
+	if (!CGLGetShareGroup(context) || CGLClearDrawable(context)) return 15;
 	const unsigned char *version = glGetString(GL_VERSION);
 	if (!version || version[0] < '3' || version[0] > '9') return 3;
 
