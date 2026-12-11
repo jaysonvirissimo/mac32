@@ -687,6 +687,10 @@ static struct hfn apple[] = {
 	G("_IORegistryEntryCreateCFProperty", IORegistryEntryCreateCFProperty, "o:uoou"),
 	G("_IORegistryEntrySearchCFProperty", IORegistryEntrySearchCFProperty, "o:upoou"),
 	G("_IORegistryEntryGetParentEntry", IORegistryEntryGetParentEntry, "i:upp"),
+	G("_IORegistryEntryGetName", IORegistryEntryGetName, "i:up"), G("_IORegistryEntryFromPath", IORegistryEntryFromPath, "u:up"),
+	G("_IORegistryEntryCreateIterator", IORegistryEntryCreateIterator, "i:upup"), G("_IOObjectConformsTo", IOObjectConformsTo, "i:up"),
+	G("_IOServiceGetMatchingService", IOServiceGetMatchingService, "u:uo"), G("_IOServiceNameMatching", IOServiceNameMatching, "o:p"),
+	G("_IOBSDNameMatching", IOBSDNameMatching, "o:uup"),
 	// Carbon
 	G("_Gestalt", w_Gestalt, "i:up"),
 	G("_GetCurrentEventButtonState", w_GetCurrentEventButtonState, "u:"),
