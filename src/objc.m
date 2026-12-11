@@ -863,6 +863,34 @@ static int bitmap_rep(id target, const char *sel, const uint32_t *ga, struct hre
 	return 0;
 }
 
+// counted object lists (arrayWithObjects:count:, dictionaryWithObjects:forKeys:count:
+// ...): const id * is an input array of guest objects, not an id * out-parameter
+static int counted_objects(id target, const char *sel, const uint32_t *ga, struct hres *r)
+{
+	static const char *const lists[] = { "arrayWithObjects:count:", "initWithObjects:count:", "setWithObjects:count:",
+					     "orderedSetWithObjects:count:", NULL };
+	static const char *const maps[] = { "dictionaryWithObjects:forKeys:count:", "initWithObjects:forKeys:count:", NULL };
+	int list = 0, map = 0;
+	while (lists[list] && strcmp(lists[list], sel)) list++;
+	while (maps[map] && strcmp(maps[map], sel)) map++;
+	if (!lists[list] && !maps[map]) return 0;
+	SEL hsel = sel_registerName(sel);
+	uint32_t n = lists[list] ? ga[1] : ga[2];
+	if (n > 1u << 20) n = 0;
+	__unsafe_unretained id *objects = calloc(n ? n : 1, sizeof(id)), *keys = calloc(n ? n : 1, sizeof(id));
+	for (uint32_t i = 0; i < n; i++) {
+		objects[i] = ga[0] ? objc_unwrap(U32(ga[0] + 4 * i)) : nil;
+		if (!lists[list]) keys[i] = ga[1] ? objc_unwrap(U32(ga[1] + 4 * i)) : nil;
+	}
+	id out = lists[list]
+		? ((id (*)(id, SEL, const id *, NSUInteger))objc_msgSend)(target, hsel, objects, n)
+		: ((id (*)(id, SEL, const id *, const id *, NSUInteger))objc_msgSend)(target, hsel, objects, keys, n);
+	free(objects);
+	free(keys);
+	r->rax = objc_wrap(out);
+	return 1;
+}
+
 // nil-terminated object lists (arrayWithObjects:, dictionaryWithObjectsAndKeys:
 // ...): NSInvocation cannot carry varargs, so build them from the guest list
 static int variadic_objects(id target, const char *sel, const uint32_t *ga, struct hres *r)
@@ -960,6 +988,7 @@ static void msgsend(uint32_t *a, struct hres *r, int kind)
 	}
 	if (!strcmp(sel, "countByEnumeratingWithState:objects:count:")) { fast_enum(target, ga, r); return; }
 	if (variadic_objects(target, sel, ga, r)) return;
+	if (counted_objects(target, sel, ga, r)) return;
 	if (tracking_rect(target, sel, ga, r)) return;
 	if ([target isKindOfClass:[NSBitmapImageRep class]] && bitmap_rep(target, sel, ga, r)) return;
 	if ((target == (id)[NSGraphicsContext class] || [target isKindOfClass:[NSGraphicsContext class]]) &&
