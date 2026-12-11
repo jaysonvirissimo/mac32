@@ -469,6 +469,7 @@ static struct hfn apple2_fns[] = {
 	G("_CFAllocatorDeallocate", w_CFAllocatorDeallocate, "v:ou"),
 	G("_CFBundleGetInfoDictionary", CFBundleGetInfoDictionary, "o:o"),
 	G("_CFBundleGetFunctionPointerForName", w_CFBundleGetFunctionPointerForName, "u:oo"),
+	G("_CFURLWriteBookmarkDataToFile", CFURLWriteBookmarkDataToFile, "b:oouO"),	// options: unsigned long
 	// a real event tap needs the Accessibility permission, which mac32 does not
 	// have: return no tap, as macOS does (SDL copes; VLC 1.1's media keys assert).
 	// MAC32_FAKE_EVENT_TAP=1 hands out a port that never fires instead.
