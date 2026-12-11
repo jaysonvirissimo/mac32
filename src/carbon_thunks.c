@@ -58,7 +58,6 @@ static struct hfn carbon[] = {
 	G("_FSGetForkPosition", FSGetForkPosition, "i:ip"),
 	G("_FSGetForkSize", FSGetForkSize, "i:ip"),
 	G("_FSIsAliasFile", FSIsAliasFile, "i:ppp"),
-	G("_FSOpenFork", FSOpenFork, "i:pupip"),
 	G("_FSOpenIterator", FSOpenIterator, "i:puO"),
 	G("_FSOpenResFile", FSOpenResFile, "i:pi"),
 	G("_FSOpenResourceFile", FSOpenResourceFile, "i:pupip"),
