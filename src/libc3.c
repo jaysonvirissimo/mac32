@@ -723,7 +723,7 @@ static struct hfn libc3[] = {
 	// Resource Manager lookups by index: a handle from the host would be a
 	// 64-bit address, and programs run by mac32 have their resources in their
 	// bundle, not in a resource fork. No resource is found (a NULL handle).
-	R("_GetIndResource", t_noop0), R("_Get1IndResource", t_noop0), R("_ReleaseResource", t_noop0),
+	R("_GetIndResource", t_noop0), R("_GetNewMBar", t_noop0), R("_Get1IndResource", t_noop0), R("_ReleaseResource", t_noop0),
 	// Carbon event/window calls: the Cocoa launcher drives events, so report "no events"
 	R("_ReceiveNextEvent", t_ReceiveNextEvent),
 	R("_ConvertEventRefToEventRecord", t_noop0), R("_AEProcessAppleEvent", t_noop0),
