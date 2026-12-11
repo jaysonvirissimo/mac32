@@ -36,6 +36,9 @@ static void on_main(void (^block)(void))
 }
 
 static CGFloat main_height(void) { return NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0; }
+// an input-only guest HIRect (4 floats): the r code would write it back, and
+// programs pass rectangles in read-only memory
+static CGRect guest_rect(const float *f) { return CGRectMake(f[0], f[1], f[2], f[3]); }
 static NSRect from_carbon(CGRect r) { return NSMakeRect(r.origin.x, main_height() - r.origin.y - r.size.height, r.size.width, r.size.height); }
 static CGRect to_carbon(NSRect r) { return CGRectMake(r.origin.x, main_height() - r.origin.y - r.size.height, r.size.width, r.size.height); }
 
@@ -79,12 +82,12 @@ static NSWindow *make_window(WindowClass cls, uint32_t attributes, CGRect conten
 
 // HIWindowCreate's attributes are a 0-ended list of bit numbers (bit n is 1 << (n - 1))
 static OSStatus w_HIWindowCreate(uint32_t cls, const int32_t *bits, const void *definition, uint32_t space,
-				 const CGRect *bounds, void **out)
+				 const float *bounds, void **out)
 {
 	if (!bounds || !out) return paramErr;
 	uint32_t attributes = 0;
 	for (const int32_t *b = bits; b && *b; b++) if (*b > 0 && *b <= 32) attributes |= 1u << (*b - 1);
-	*out = make_window(cls, attributes, *bounds);
+	*out = make_window(cls, attributes, guest_rect(bounds));
 	return noErr;
 }
 static OSStatus w_CreateNewWindow(uint32_t cls, uint32_t attributes, const int16_t *rect, void **out)
@@ -148,11 +151,11 @@ static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t spac
 	if (space == kHICoordSpaceWindow) out->origin = CGPointZero;
 	return noErr;
 }
-static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t space, const CGRect *bounds)
+static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t space, const float *bounds)
 {
 	NSWindow *w = cocoa_window(handle);
 	if (!w || !bounds) return paramErr;
-	CGRect b = *bounds;
+	CGRect b = guest_rect(bounds);
 	on_main(^{
 		NSRect r = from_carbon(b);
 		[w setFrame:region == kWindowContentRgn ? [w frameRectForContentRect:r] : r display:YES];
@@ -417,13 +420,13 @@ static OSStatus w_RemoveWindowProperty(void *handle, uint32_t creator, uint32_t 
 }
 
 static struct hfn carbon_windows_fns[] = {
-	G("_HIWindowCreate", w_HIWindowCreate, "i:uppurO"), G("_CreateNewWindow", w_CreateNewWindow, "i:uupO"),
+	G("_HIWindowCreate", w_HIWindowCreate, "i:uppupO"), G("_CreateNewWindow", w_CreateNewWindow, "i:uupO"),
 	G("_DisposeWindow", w_DisposeWindow, "v:o"),
 	G("_ShowWindow", w_ShowWindow, "v:o"), G("_HideWindow", w_HideWindow, "v:o"), G("_SelectWindow", w_SelectWindow, "v:o"),
 	G("_IsWindowVisible", w_IsWindowVisible, "b:o"), G("_IsWindowActive", w_IsWindowActive, "b:o"),
 	G("_IsWindowCollapsed", w_IsWindowCollapsed, "b:o"), G("_IsWindowCollapsable", w_IsWindowCollapsable, "b:o"),
 	G("_SetWindowAlpha", w_SetWindowAlpha, "i:of"), G("_SetWindowTitleWithCFString", w_SetWindowTitleWithCFString, "i:oo"),
-	G("_HIWindowGetBounds", w_HIWindowGetBounds, "i:ouur"), G("_HIWindowSetBounds", w_HIWindowSetBounds, "i:ouur"),
+	G("_HIWindowGetBounds", w_HIWindowGetBounds, "i:ouur"), G("_HIWindowSetBounds", w_HIWindowSetBounds, "i:ouup"),
 	G("_MoveWindow", w_MoveWindow, "v:oiiB"), G("_MoveWindowStructure", w_MoveWindowStructure, "i:oii"),
 	G("_RepositionWindow", w_RepositionWindow, "i:oou"),
 	G("_SetWindowResizeLimits", w_SetWindowResizeLimits, "i:opp"), G("_GetWindowResizeLimits", w_GetWindowResizeLimits, "i:opp"),

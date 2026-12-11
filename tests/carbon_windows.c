@@ -1,7 +1,7 @@
 // Carbon windows made as Cocoa windows: HIWindowCreate and CreateNewWindow,
 // bounds in global coordinates (top left origin), attributes, title,
 // properties, visibility, and -[NSWindow initWithWindowRef:] handing back
-// the same window.
+// the same window. Input rectangles are in read-only memory, as in programs.
 typedef struct { float x, y, w, h; } HIRect;
 typedef void *WindowRef;
 extern int HIWindowCreate(unsigned cls, const int *attributes, const void *def, unsigned space, const HIRect *, WindowRef *);
@@ -23,10 +23,12 @@ extern const void *CFStringCreateWithCString(const void *, const char *, unsigne
 
 enum { document_class = 6, plain_class = 2, content_rgn = 33, screen_pixel = 2, close_box_bit = 1 };
 
+static const HIRect b = { 100, 120, 320, 200 }, moved = { 150, 160, 400, 300 };
+
 int main(void)
 {
 	int bits[] = { close_box_bit, 0 };
-	HIRect b = { 100, 120, 320, 200 }, got;
+	HIRect got;
 	WindowRef w = 0;
 	if (HIWindowCreate(document_class, bits, 0, screen_pixel, &b, &w) || !w) return 1;
 	if (HIWindowGetBounds(w, content_rgn, screen_pixel, &got)) return 2;
@@ -43,7 +45,6 @@ int main(void)
 	if (GetWindowProperty(w, 'test', 'prop', 4, &size, &out) || out != 0x1234) return 9;
 	if (RemoveWindowProperty(w, 'test', 'prop') || !GetWindowProperty(w, 'test', 'prop', 4, &size, &out)) return 10;
 
-	HIRect moved = { 150, 160, 400, 300 };
 	if (HIWindowSetBounds(w, content_rgn, screen_pixel, &moved) || HIWindowGetBounds(w, content_rgn, screen_pixel, &got)) return 11;
 	if (got.x != 150 || got.y != 160 || got.w != 400 || got.h != 300) return 12;
 
