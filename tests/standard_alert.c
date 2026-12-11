@@ -1,5 +1,6 @@
-// Carbon standard alerts: default parameters with the i386 layout, then an
-// alert made and run. MAC32_ALERT_ANSWER answers it without showing it.
+// Carbon standard alerts: default parameters with the i386 layout (mac68k
+// alignment, as the Carbon headers declare it), then an alert made and run. MAC32_ALERT_ANSWER answers it without showing it.
+#pragma pack(push, 2)
 typedef struct {
 	unsigned long version;
 	unsigned char movable, help_button;
@@ -8,7 +9,8 @@ typedef struct {
 	unsigned short position;
 	unsigned long flags;
 } AlertStdCFStringAlertParamRec;
-_Static_assert(sizeof(AlertStdCFStringAlertParamRec) == 32, "i386 layout");
+#pragma pack(pop)
+_Static_assert(sizeof(AlertStdCFStringAlertParamRec) == 28, "i386 layout");
 extern long GetStandardAlertDefaultParams(AlertStdCFStringAlertParamRec *, unsigned long version);
 extern long CreateStandardAlert(short type, const void *error, const void *explanation,
 	const AlertStdCFStringAlertParamRec *, void **dialog);

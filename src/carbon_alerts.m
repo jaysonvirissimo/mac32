@@ -8,16 +8,20 @@
 enum { kAlertStopAlert, kAlertNoteAlert, kAlertCautionAlert, kAlertPlainAlert };
 enum { kAlertStdAlertOKButton = 1, kAlertStdAlertCancelButton, kAlertStdAlertOtherButton };
 
-// AlertStdCFStringAlertParamRec on i386: 32 bytes
+// AlertStdCFStringAlertParamRec on i386: mac68k alignment (2 bytes), 28 bytes,
+// the button titles at offset 6
+#pragma pack(push, 2)
 struct alert_params32 {
 	uint32_t version;
-	uint8_t movable, help_button, padding[2];
+	uint8_t movable, help_button;
 	g32 default_text, cancel_text, other_text;	// CFStringRef, or -1/-2/-3 for the standard titles
 	int16_t default_button, cancel_button;
-	uint16_t position, padding2;
+	uint16_t position;
 	uint32_t flags;
 };
-_Static_assert(sizeof(struct alert_params32) == 32, "i386 AlertStdCFStringAlertParamRec");
+#pragma pack(pop)
+_Static_assert(sizeof(struct alert_params32) == 28, "i386 AlertStdCFStringAlertParamRec");
+_Static_assert(__builtin_offsetof(struct alert_params32, default_text) == 6, "mac68k alignment");
 
 struct standard_alert {
 	uint32_t type;
