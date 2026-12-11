@@ -977,6 +977,22 @@ static int variadic_objects(id target, const char *sel, const uint32_t *ga, stru
 	return 1;
 }
 
+// Programs keep the NSScreen they found (Deus Ex: Human Revolution caches
+// one to scale the mouse position). When the display mode changes, AppKit
+// makes new screen objects and frees the old ones, and the program would then
+// send to a freed object; on the Macs these games were made for the old ones
+// stayed. Every screen the program has been shown is kept alive.
+static void keep_screens(void)
+{
+	static NSMutableSet *kept;
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	NSArray *now = [NSScreen screens];
+	pthread_mutex_lock(&lock);
+	if (!kept) kept = [NSMutableSet new];
+	[kept addObjectsFromArray:now];
+	pthread_mutex_unlock(&lock);
+}
+
 static void msgsend(uint32_t *a, struct hres *r, int kind)
 {
 	g32 sret = 0;
@@ -1064,6 +1080,7 @@ static void msgsend(uint32_t *a, struct hres *r, int kind)
 	}
 	// no autorelease pool here: returned objects belong to the guest's own pools
 	call_host(target, super_cls, sel_registerName(sel), sel, ga, r, sret);
+	if (target == (id)[NSScreen class]) keep_screens();
 }
 
 static void t_msgSend(uint32_t *a, struct hres *r) { msgsend(a, r, K_NORMAL); }
