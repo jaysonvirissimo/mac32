@@ -1693,6 +1693,9 @@ static struct hfn objc_fns[] = {
 	R("_objc_msgSendSuper_stret", t_msgSendSuper_stret),
 	R("_objc_enumerationMutation", t_enum_mutation),
 	R("_objc_setProperty", t_objc_setProperty), R("_objc_getProperty", t_objc_getProperty),
+	// (mac32 has made NSApp by the time the program runs, so this only confirms it)
+	G("_NSApplicationLoad", NSApplicationLoad, "b:"), G("_NSBeep", NSBeep, "v:"),
+	G("_NSTemporaryDirectory", NSTemporaryDirectory, "o:"),
 	R("_NSClassFromString", t_NSClassFromString), R("_NSRunAlertPanel", t_NSRunAlertPanel), R("_NSLog", t_NSLog),
 	D("_NSApp", 4, init_nsapp), D("_NSDefaultRunLoopMode", 4, init_runloopmode),
 	D("___CFConstantStringClassReference", 32, init_cfconst),
