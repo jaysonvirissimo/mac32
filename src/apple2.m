@@ -501,6 +501,32 @@ static CFDictionaryRef w_CGDisplayBestModeForParameters(uint32_t d, uint32_t bpp
 static void t_nsvErr(uint32_t *args, struct hres *r) { (void)args; RET(-35); }
 static void t_palette_new(uint32_t *args, struct hres *r) { (void)args; RET(hobj_wrap((void *)kCFNull)); }
 
+// code signing: "self" is the program, not the mac32 process it runs in, so
+// SecCodeCopySelf hands out the static code of the program's bundle (or
+// executable), and validity checks on static code go to SecStaticCode
+extern void *guest_main_cfbundle(void);
+extern Boolean guest_has_bundle(void);
+static OSStatus w_SecCodeCopySelf(uint32_t flags, SecStaticCodeRef *out)
+{
+	if (!out) return errSecCSInvalidObjectRef;
+	CFURLRef url = NULL;
+	if (guest_has_bundle()) url = CFBundleCopyBundleURL(guest_main_cfbundle());
+	else {
+		const char *path = macho_image_name(0);
+		if (path) url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+	}
+	if (!url) return SecCodeCopySelf(flags, (SecCodeRef *)out);
+	OSStatus status = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, out);
+	CFRelease(url);
+	return status;
+}
+static OSStatus w_SecCodeCheckValidity(CFTypeRef code, uint32_t flags, SecRequirementRef requirement)
+{
+	if (code && CFGetTypeID(code) == SecStaticCodeGetTypeID())
+		return SecStaticCodeCheckValidity((SecStaticCodeRef)code, flags, requirement);
+	return SecCodeCheckValidity((SecCodeRef)code, flags, requirement);
+}
+
 static struct hfn apple2_fns[] = {
 	G("_CFArrayExchangeValuesAtIndices", CFArrayExchangeValuesAtIndices, "v:oii"),
 	R("_CFDictionaryGetValueIfPresent", t_CFDictionaryGetValueIfPresent),
@@ -512,9 +538,10 @@ static struct hfn apple2_fns[] = {
 	G("_CFRunLoopStop", CFRunLoopStop, "v:o"), G("_CFRunLoopWakeUp", CFRunLoopWakeUp, "v:o"),
 	D("_kCFRunLoopDefaultMode", 4, init_rlmode), D("_kCFRunLoopCommonModes", 4, init_rlcommon),
 	G("_CFRunLoopRemoveSource", CFRunLoopRemoveSource, "v:ooo"),
-	// code signing: the answers are about the mac32 process the program runs in
+	// code signing: the answers are about the program (see w_SecCodeCopySelf)
 	G("_SecRequirementCreateWithString", SecRequirementCreateWithString, "i:ouO"),
-	G("_SecCodeCopySelf", SecCodeCopySelf, "i:uO"), G("_SecCodeCheckValidity", SecCodeCheckValidity, "i:ouo"),
+	G("_SecRequirementCreateWithData", SecRequirementCreateWithData, "i:ouO"),
+	G("_SecCodeCopySelf", w_SecCodeCopySelf, "i:uO"), G("_SecCodeCheckValidity", w_SecCodeCheckValidity, "i:ouo"),
 	R("_CFAllocatorCreate", t_CFAllocatorCreate),
 	G("_CFAllocatorAllocate", w_CFAllocatorAllocate, "u:oiu"),
 	G("_CFAllocatorReallocate", w_CFAllocatorReallocate, "u:ouiu"),
