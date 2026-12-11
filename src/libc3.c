@@ -445,6 +445,86 @@ static uint32_t w_getwc(uint32_t f) { return (uint32_t)getwc(gfile_host(f)); }
 static uint32_t w_fputwc(uint32_t c, uint32_t f) { return (uint32_t)fputwc((wchar_t)c, gfile_host(f)); }
 static uint32_t w_ungetwc(uint32_t c, uint32_t f) { return (uint32_t)ungetwc((wint_t)c, gfile_host(f)); }
 
+// ---- POSIX asynchronous I/O: the host aio calls on a host copy of each aiocb --
+// i386 struct aiocb (48 bytes): fildes 0, offset (off_t) 4, buf 12, nbytes 16,
+// reqprio 20, sigevent 24 (20 bytes), lio_opcode 44. A request is found again
+// by the address of the guest aiocb; aio_return ends it.
+#include <aio.h>
+#include <pthread.h>
+#define AIO_MAX 256
+static struct { g32 g; struct aiocb h; } aios[AIO_MAX];
+static pthread_mutex_t aio_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct aiocb *aio_find(g32 g, int make)
+{
+	struct aiocb *h = NULL;
+	pthread_mutex_lock(&aio_lock);
+	for (int i = 0; i < AIO_MAX && !h; i++) if (aios[i].g == g) h = &aios[i].h;
+	for (int i = 0; i < AIO_MAX && !h && make; i++)
+		if (!aios[i].g) { aios[i].g = g; h = &aios[i].h; }
+	pthread_mutex_unlock(&aio_lock);
+	return h;
+}
+static void aio_end(g32 g)
+{
+	pthread_mutex_lock(&aio_lock);
+	for (int i = 0; i < AIO_MAX; i++) if (aios[i].g == g) aios[i].g = 0;
+	pthread_mutex_unlock(&aio_lock);
+}
+static struct aiocb *aio_from_guest(g32 g)
+{
+	uint8_t *p = G2H(g);
+	struct aiocb *h = aio_find(g, 1);
+	if (!h) { errno = EAGAIN; return NULL; }
+	static int warned;
+	if (*(int32_t *)(p + 24) && !warned++) LOG("aio: completion notification is not bridged; the program must poll\n");
+	memset(h, 0, sizeof *h);
+	h->aio_fildes = *(int32_t *)p;
+	memcpy(&h->aio_offset, p + 4, 8);
+	h->aio_buf = G2H(*(g32 *)(p + 12));
+	h->aio_nbytes = *(uint32_t *)(p + 16);
+	h->aio_reqprio = *(int32_t *)(p + 20);
+	h->aio_lio_opcode = *(int32_t *)(p + 44);
+	h->aio_sigevent.sigev_notify = SIGEV_NONE;
+	return h;
+}
+static int aio_start(g32 g, int (*op)(struct aiocb *))
+{
+	struct aiocb *h = aio_from_guest(g);
+	if (!h) return -1;
+	int rc = op(h);
+	if (rc) aio_end(g);
+	return rc;
+}
+static void t_aio_read(uint32_t *args, struct hres *r) { RET(aio_start(A(0), aio_read)); }
+static void t_aio_write(uint32_t *args, struct hres *r) { RET(aio_start(A(0), aio_write)); }
+static void t_aio_error(uint32_t *args, struct hres *r)
+{
+	struct aiocb *h = aio_find(A(0), 0);
+	if (!h) { errno = EINVAL; RET(-1); return; }
+	RET(aio_error(h));
+}
+static void t_aio_return(uint32_t *args, struct hres *r)
+{
+	struct aiocb *h = aio_find(A(0), 0);
+	if (!h) { errno = EINVAL; RET(-1); return; }
+	ssize_t n = aio_return(h);
+	aio_end(A(0));
+	RET((int32_t)n);
+}
+// aio_suspend(list, n, timeout): the i386 timespec is two longs
+static void t_aio_suspend(uint32_t *args, struct hres *r)
+{
+	int n = (int)A(1);
+	const struct aiocb **l = calloc((size_t)(n > 0 ? n : 1), sizeof *l);
+	g32 *gl = G2H(A(0));
+	for (int i = 0; i < n; i++) l[i] = gl[i] ? aio_find(gl[i], 0) : NULL;
+	struct timespec ts, *tp = NULL;
+	if (A(2)) { int32_t *t = G2H(A(2)); ts.tv_sec = t[0]; ts.tv_nsec = t[1]; tp = &ts; }
+	int rc = aio_suspend(l, n, tp);
+	free(l);
+	RET(rc);
+}
+
 // ---- OSAtomic / OSSpinLock (guest pointers are 32-bit, so Ptr ops are 32-bit ops)
 #include <libkern/OSAtomic.h>
 static int32_t a_add32(int32_t v, volatile int32_t *p) { return __sync_add_and_fetch(p, v); }
@@ -773,12 +853,14 @@ static struct hfn libc3[] = {
 	R("_clearerr", t_clearerr), R("_tmpfile", t_tmpfile), R("_tmpnam", t_tmpnam), R("_freopen", t_freopen),
 	G("_clock", w_clock, "u:"), G("_difftime", w_difftime, "d:ii"), G("_finite", w_finite, "i:d"),
 	G("_strcoll", strcoll, "i:pp"), R("_localeconv", t_localeconv),
-G("___isnand", w_isnand, "i:d"), G("___isinfd", w_isinfd, "i:d"), G("___isinff", w_isinff, "i:f"),
-G("___isfinitef", w_isfinitef, "i:f"), G("_frexpf", w_frexpf, "f:fp"), G("_nextafterf", nextafterf, "f:ff"),
-R("_localeconv_l", t_localeconv_l), R("_regfree", t_regfree), R("_getprogname", t_getprogname), R("_ftime", t_ftime),
-G("_wcstoul", w_wcstoul, "u:ppi"), G("_wcstoull", w_wcstoull, "l:ppi"), R("_wcstold", t_wcstold),
-R("_vswscanf", t_vswscanf), G("_getwc", w_getwc, "u:u"), G("_fputwc", w_fputwc, "u:uu"), G("_ungetwc", w_ungetwc, "u:uu"),
-G("_strnstr", strnstr, "p:ppu"),
+	G("___isnand", w_isnand, "i:d"), G("___isinfd", w_isinfd, "i:d"), G("___isinff", w_isinff, "i:f"),
+	G("___isfinitef", w_isfinitef, "i:f"), G("_frexpf", w_frexpf, "f:fp"), G("_nextafterf", nextafterf, "f:ff"),
+	R("_localeconv_l", t_localeconv_l), R("_regfree", t_regfree), R("_getprogname", t_getprogname), R("_ftime", t_ftime),
+	G("_wcstoul", w_wcstoul, "u:ppi"), G("_wcstoull", w_wcstoull, "l:ppi"), R("_wcstold", t_wcstold),
+	R("_vswscanf", t_vswscanf), G("_getwc", w_getwc, "u:u"), G("_fputwc", w_fputwc, "u:uu"), G("_ungetwc", w_ungetwc, "u:uu"),
+	G("_strnstr", strnstr, "p:ppu"),
+	R("_aio_read", t_aio_read), R("_aio_write", t_aio_write), R("_aio_error", t_aio_error),
+	R("_aio_return", t_aio_return), R("_aio_suspend", t_aio_suspend),
 	// audio units: src/audio.c; pulling samples out of a unit is not bridged
 	R("_AudioUnitRender", t_audio_err),
 	// curl (server browser / news): not available yet
