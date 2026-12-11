@@ -239,6 +239,20 @@ static void t_CFStringFind(uint32_t *args, struct hres *r)
 	CFRange rg = CFStringFind(hobj_unwrap(A(0)), hobj_unwrap(A(1)), A(2));
 	r->rax = (uint32_t)rg.location | (uint64_t)(uint32_t)rg.length << 32;
 }
+// the found range goes out through a pointer to two 4-byte words
+// (from the DiRT 3 launcher by PipeKnight)
+static void t_CFStringFindWithOptions(uint32_t *args, struct hres *r)
+{
+	CFRange result;
+	Boolean found = CFStringFindWithOptions(hobj_unwrap(A(0)), hobj_unwrap(A(1)),
+		CFRangeMake((int32_t)A(2), (int32_t)A(3)), A(4), &result);
+	if (found && A(5)) {
+		int32_t *out = G2H(A(5));
+		out[0] = (int32_t)result.location;
+		out[1] = (int32_t)result.length;
+	}
+	RET(found);
+}
 static void t_CFStringGetBytes(uint32_t *args, struct hres *r)
 {
 	// str, CFRange (2 words), enc, lossByte, isExternal, buf, maxLen, *usedLen
@@ -383,6 +397,7 @@ static struct hfn apple[] = {
 	G("_CFCharacterSetIsCharacterMember", w_CFCharacterSetIsCharacterMember, "i:ou"),
 	G("_CFCharacterSetIsLongCharacterMember", w_CFCharacterSetIsLongCharacterMember, "i:ou"),
 	G("_CFDataCreate", w_CFDataCreate, "o:opi"),
+	R("_CFStringFindWithOptions", t_CFStringFindWithOptions),
 	R("_CFStringFind", t_CFStringFind), R("_CFStringGetBytes", t_CFStringGetBytes),
 	G("_CFStringCreateWithBytes", w_CFStringCreateWithBytes, "o:opiuu"),
 	G("_CFStringCreateWithCharacters", w_CFStringCreateWithCharacters, "o:opi"),
