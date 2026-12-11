@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #include <zlib.h>
 #include <pthread.h>
+#include <ffi/ffi.h>
 #include <langinfo.h>
 #include <mach-o/arch.h>
 #include <xlocale.h>
@@ -689,12 +690,32 @@ static uint32_t w_GetEventKind(EventRef e) { return GetEventKind(e); }
 static int w_RemoveEventHandler(EventHandlerRef h) { return RemoveEventHandler(h); }
 static int w_CallNextEventHandler(EventHandlerCallRef c, EventRef e) { return CallNextEventHandler(c, e); }
 // (event, name, desiredType, *actualType, bufferSize, *actualSize (ByteCount), data)
+// A parameter that is itself a pointer is 4 bytes for the program and 8 for
+// the host: object handles and plain pointers are converted. (From the
+// DiRT 3 launcher by PipeKnight.)
 static void t_GetEventParameter(uint32_t *args, struct hres *r)
 {
 	ByteCount n = 0;
 	EventParamType t = 0;
-	OSStatus rc = GetEventParameter(hobj_unwrap(A(0)), A(1), A(2), A(3) ? &t : NULL, A(4), A(5) ? &n : NULL,
+	EventRef event = hobj_unwrap(A(0));
+	EventParamType wanted = A(2);
+	if (wanted == typeWildCard &&
+	    GetEventParameter(event, A(1), wanted, &t, 0, NULL, NULL) == noErr)
+		wanted = t;
+	OSStatus rc;
+	if (wanted == typeHIObjectRef || wanted == typeVoidPtr) {
+		void *pointer = NULL;
+		if (A(6) && A(4) < sizeof(g32)) { RET(paramErr); return; }
+		rc = GetEventParameter(event, A(1), wanted, &t, sizeof pointer, &n, &pointer);
+		if (rc == noErr) {
+			if (wanted == typeVoidPtr && (uintptr_t)pointer >= LOW_END) { RET(paramErr); return; }
+			if (A(6)) U32(A(6)) = wanted == typeHIObjectRef ? hobj_wrap(pointer) : H2G(pointer);
+			n = sizeof(g32);
+		}
+	} else {
+		rc = GetEventParameter(event, A(1), A(2), A(3) ? &t : NULL, A(4), A(5) ? &n : NULL,
 					A(6) ? G2H(A(6)) : NULL);
+	}
 	if (A(3)) U32(A(3)) = t;
 	if (A(5)) U32(A(5)) = (uint32_t)n;
 	RET(rc);
@@ -702,7 +723,83 @@ static void t_GetEventParameter(uint32_t *args, struct hres *r)
 static int w_GetFrontProcess(ProcessSerialNumber *p) { return GetFrontProcess(p); }
 static int w_SameProcess(const ProcessSerialNumber *a, const ProcessSerialNumber *b, Boolean *res) { return SameProcess(a, b, res); }
 static CFDictionaryRef w_ProcessInformationCopyDictionary(const ProcessSerialNumber *p, uint32_t m) { return ProcessInformationCopyDictionary(p, m); }
-static int w_SetEventParameter(EventRef e, uint32_t name, uint32_t type, uint32_t size, const void *data) { return SetEventParameter(e, name, type, size, data); }
+static int w_SetEventParameter(EventRef e, uint32_t name, uint32_t type, uint32_t size, const void *data)
+{
+	if (type == typeHIObjectRef || type == typeVoidPtr) {
+		if (size != sizeof(g32) || !data) return paramErr;
+		g32 address;
+		memcpy(&address, data, sizeof address);
+		void *pointer = type == typeHIObjectRef ? hobj_unwrap(address) : G2H(address);
+		return SetEventParameter(e, name, type, sizeof pointer, &pointer);
+	}
+	return SetEventParameter(e, name, type, size, data);
+}
+
+// ---- HIObject ----------------------------------------------------------------
+// A subclass has one handler for construction and for every later event of
+// its instances. Carbon calls it with the user data the class was registered
+// with, then with whatever each instance stored for itself while it was
+// constructed, so there is no fixed slot to keep the program handler in:
+// each registered class gets its own host entry point (a libffi closure).
+// (From the DiRT 3 launcher by PipeKnight.)
+static void t_HIObjectCreate(uint32_t *args, struct hres *r)
+{
+	if (!A(2)) { RET(paramErr); return; }
+	HIObjectRef object = NULL;
+	OSStatus status = HIObjectCreate(hobj_unwrap(A(0)), hobj_unwrap(A(1)), &object);
+	if (status == noErr) U32(A(2)) = hobj_wrap(object);
+	RET(status);
+}
+
+struct hi_constructor {
+	ffi_cif signature;
+	ffi_closure *closure;
+	g32 guest_handler;
+};
+
+static void call_hi_constructor(ffi_cif *signature, void *result, void **args, void *context)
+{
+	const struct hi_constructor *bridge = context;
+	EventHandlerCallRef call = *(EventHandlerCallRef *)args[0];
+	EventRef event = *(EventRef *)args[1];
+	uintptr_t data = (uintptr_t)*(void **)args[2];
+	if (data >= LOW_END) die("HIObject callback data outside guest address space");
+	*(ffi_sarg *)result = (OSStatus)gcall(bridge->guest_handler, 3,
+		hobj_wrap(call), hobj_wrap(event), (g32)data);
+}
+
+static void t_HIObjectRegisterSubclass(uint32_t *args, struct hres *r)
+{
+	// classID, baseClassID, options, handler, count, *event types, constructData, *class
+	static ffi_type *types[] = { &ffi_type_pointer, &ffi_type_pointer, &ffi_type_pointer };
+	struct hi_constructor *bridge = NULL;
+	void *entry = NULL;
+	if (A(3)) {
+		bridge = calloc(1, sizeof *bridge);
+		if (!bridge) { RET(memFullErr); return; }
+		bridge->guest_handler = A(3);
+		bridge->closure = ffi_closure_alloc(sizeof(ffi_closure), &entry);
+		if (!bridge->closure ||
+		    ffi_prep_cif(&bridge->signature, FFI_DEFAULT_ABI, 3, &ffi_type_sint32, types) != FFI_OK ||
+		    ffi_prep_closure_loc(bridge->closure, &bridge->signature, call_hi_constructor, bridge, entry) != FFI_OK) {
+			if (bridge->closure) ffi_closure_free(bridge->closure);
+			free(bridge);
+			RET(memFullErr);
+			return;
+		}
+	}
+	HIObjectClassRef class_ref = NULL;
+	OSStatus status = HIObjectRegisterSubclass(hobj_unwrap(A(0)), hobj_unwrap(A(1)),
+		A(2), (EventHandlerUPP)entry, A(4), A(5) ? G2H(A(5)) : NULL, A(6) ? G2H(A(6)) : NULL, &class_ref);
+	if (status == noErr) {
+		if (A(7)) U32(A(7)) = hobj_wrap(class_ref);
+		// Carbon keeps the entry point for as long as the class is registered
+	} else if (bridge) {
+		ffi_closure_free(bridge->closure);
+		free(bridge);
+	}
+	RET(status);
+}
 
 // Events the program makes itself and sends to a target: real ones, so its
 // handlers run. (From the DiRT 3 launcher by PipeKnight.)
@@ -846,6 +943,8 @@ static struct hfn legacy_fns[] = {
 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
 	R("_NewEventHandlerUPP", t_upp_identity), R("_DisposeEventHandlerUPP", t_nothing),
 	R("_InstallEventHandler", t_InstallEventHandler),
+	R("_HIObjectCreate", t_HIObjectCreate), R("_HIObjectRegisterSubclass", t_HIObjectRegisterSubclass),
+	G("_HIObjectCopyClassID", HIObjectCopyClassID, "o:o"), G("_HIObjectGetEventTarget", HIObjectGetEventTarget, "o:o"),
 	R("_CreateEvent", t_CreateEvent), G("_RetainEvent", RetainEvent, "o:o"),
 	G("_ReleaseEvent", w_ReleaseEvent, "v:o"), G("_GetEventTime", GetEventTime, "d:o"),
 	G("_GetEventDispatcherTarget", GetEventDispatcherTarget, "o:"),
