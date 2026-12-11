@@ -265,7 +265,60 @@ void objc_image_loaded(struct image *img)
 // ---- type encodings ---------------------------------------------------------
 static const char *skipq(const char *t) { while (*t && strchr("rnNoORV", *t)) t++; return t; }
 
-enum st_kind { ST_NONE, ST_RECT, ST_PAIR_F, ST_PAIR_U };
+enum st_kind { ST_NONE, ST_RECT, ST_PAIR_F, ST_PAIR_U, ST_RAW };
+
+// Structs of fixed-width integers laid out alike on both sides (CMTime,
+// CMTimeRange, ...) are copied as they are. Walks one struct encoding,
+// returning its end, or NULL when a member differs (pointers, longs, floats
+// and padding that i386's 4-byte alignment of 8-byte members would change).
+struct raw_layout { size_t off32, off64, align32, align64; };
+static const char *raw_walk(const char *t, struct raw_layout *l)
+{
+	t = strchr(t, '=');
+	if (!t) return NULL;
+	struct raw_layout in = { 0, 0, 1, 1 };
+	for (t++; *t && *t != '}';) {
+		size_t size;
+		if (*t == '{') {
+			struct raw_layout sub;
+			if (!(t = raw_walk(t, &sub))) return NULL;
+			in.off32 = (in.off32 + sub.align32 - 1) / sub.align32 * sub.align32;
+			in.off64 = (in.off64 + sub.align64 - 1) / sub.align64 * sub.align64;
+			if (in.off32 != in.off64 || sub.off32 != sub.off64) return NULL;
+			in.off32 += sub.off32; in.off64 += sub.off64;
+			if (sub.align32 > in.align32) in.align32 = sub.align32;
+			if (sub.align64 > in.align64) in.align64 = sub.align64;
+			continue;
+		}
+		switch (*t++) {
+		case 'c': case 'C': case 'B': size = 1; break;
+		case 's': case 'S': size = 2; break;
+		case 'i': case 'I': size = 4; break;
+		case 'q': case 'Q': size = 8; break;
+		default: return NULL;
+		}
+		size_t a32 = size < 4 ? size : 4, a64 = size;
+		in.off32 = (in.off32 + a32 - 1) / a32 * a32;
+		in.off64 = (in.off64 + a64 - 1) / a64 * a64;
+		if (in.off32 != in.off64) return NULL;
+		in.off32 += size; in.off64 += size;
+		if (a32 > in.align32) in.align32 = a32;
+		if (a64 > in.align64) in.align64 = a64;
+	}
+	if (*t != '}') return NULL;
+	in.off32 = (in.off32 + in.align32 - 1) / in.align32 * in.align32;
+	in.off64 = (in.off64 + in.align64 - 1) / in.align64 * in.align64;
+	*l = in;
+	return t + 1;
+}
+// the size of a struct copied as it is, or 0
+static size_t raw_size(const char *t)
+{
+	struct raw_layout l;
+	if (*t != '{' || !raw_walk(t, &l) || l.off32 != l.off64 || l.off32 % 4 || l.off32 > 64) return 0;
+	return l.off32;
+}
+
 static enum st_kind struct_kind(const char *t)
 {
 	if (*t != '{') return ST_NONE;
@@ -273,7 +326,7 @@ static enum st_kind struct_kind(const char *t)
 	if (!strncmp(t, "{CGPoint=", 9) || !strncmp(t, "{CGSize=", 8) ||
 	    !strncmp(t, "{_NSPoint=", 10) || !strncmp(t, "{_NSSize=", 9)) return ST_PAIR_F;
 	if (!strncmp(t, "{_NSRange=", 10)) return ST_PAIR_U;
-	return ST_NONE;
+	return raw_size(t) ? ST_RAW : ST_NONE;
 }
 
 // guest -> host value for one argument; returns guest words consumed
@@ -315,6 +368,7 @@ static int arg_g2h(const char *t, const uint32_t *g, void *out, g32 *outparam)
 		case ST_RECT: memcpy(f, g, 16); for (int i = 0; i < 4; i++) ((double *)out)[i] = f[i]; return 4;
 		case ST_PAIR_F: memcpy(f, g, 8); ((double *)out)[0] = f[0]; ((double *)out)[1] = f[1]; return 2;
 		case ST_PAIR_U: ((uint64_t *)out)[0] = g[0]; ((uint64_t *)out)[1] = g[1]; return 2;
+		case ST_RAW: memcpy(out, g, raw_size(t)); return (int)(raw_size(t) / 4);
 		default: die("objc: cannot pass struct %s from 32-bit code", t);
 		}
 	}
@@ -352,8 +406,14 @@ static void ret_h2g(const char *t, const void *v, struct hres *r, g32 sret)
 			r->rax = sret;
 			return;
 		case ST_PAIR_F: f[0] = (float)d[0]; f[1] = (float)d[1]; memcpy(&r->rax, f, 8); return;
-		case ST_PAIR_U: { const uint64_t *u = v; r->rax = (uint32_t)u[0] | (uint64_t)(uint32_t)u[1] << 32; return; }
-		default: die("objc: cannot return struct %s to 32-bit code", t);
+case ST_PAIR_U: { const uint64_t *u = v; r->rax = (uint32_t)u[0] | (uint64_t)(uint32_t)u[1] << 32; return; }
+case ST_RAW:
+	if (raw_size(t) <= 8) { r->rax = 0; memcpy(&r->rax, v, raw_size(t)); return; }	// eax:edx
+	if (!sret) die("objc: struct %s return without a struct pointer", t);
+	memcpy(G2H(sret), v, raw_size(t));
+	r->rax = sret;
+	return;
+default: die("objc: cannot return struct %s to 32-bit code", t);
 		}
 	}
 	default: die("objc: cannot return type %s to 32-bit code", t);
@@ -1060,6 +1120,7 @@ static int arg_h2g(const char *t, NSInvocation *inv, NSUInteger i, uint32_t *g)
 		case ST_RECT: for (int k = 0; k < 4; k++) f[k] = (float)d[k]; memcpy(g, f, 16); return 4;
 		case ST_PAIR_F: f[0] = (float)d[0]; f[1] = (float)d[1]; memcpy(g, f, 8); return 2;
 		case ST_PAIR_U: { const uint64_t *u = (const uint64_t *)b; g[0] = (uint32_t)u[0]; g[1] = (uint32_t)u[1]; return 2; }
+		case ST_RAW: memcpy(g, b, raw_size(t)); return (int)(raw_size(t) / 4);
 		default: die("objc: cannot pass struct %s to 32-bit code", t);
 		}
 	}
@@ -1089,6 +1150,7 @@ static void forward_to_guest(id self, SEL _cmd, NSInvocation *inv)
 	int k = 0;
 	g32 sret = 0;
 	if (struct_kind(rt) == ST_RECT) { sret = gcalloc(1, 16); v[k++] = sret; }
+	else if (struct_kind(rt) == ST_RAW && raw_size(rt) > 8) { sret = gcalloc(1, (uint32_t)raw_size(rt)); v[k++] = sret; }
 	v[k++] = classmethod ? gc->cls : objc_wrap(self);
 	v[k++] = canon_sel(sel, 0);
 	for (NSUInteger i = 2; i < sig.numberOfArguments && k < 36; i++)
@@ -1117,6 +1179,10 @@ static void forward_to_guest(id self, SEL _cmd, NSInvocation *inv)
 		case ST_RECT: memcpy(f, G2H(sret), 16); for (int i = 0; i < 4; i++) d[i] = f[i]; gfree(sret); break;
 		case ST_PAIR_F: memcpy(f, &rax, 8); d[0] = f[0]; d[1] = f[1]; break;
 		case ST_PAIR_U: ((uint64_t *)out)[0] = (uint32_t)rax; ((uint64_t *)out)[1] = (uint32_t)(rax >> 32); break;
+		case ST_RAW:
+			if (sret) { memcpy(out, G2H(sret), raw_size(rt)); gfree(sret); }
+			else memcpy(out, &rax, raw_size(rt));
+			break;
 		default: die("objc: cannot return struct %s from 32-bit code", rt);
 		}
 		break;
