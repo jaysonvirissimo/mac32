@@ -354,6 +354,16 @@ static uint32_t w_KBGetLayoutType(int t) { return KBGetLayoutType((SInt16)t); }
 static uint32_t w_LMGetKbdType(void) { return LMGetKbdType(); }
 
 // ---- AppKit and Launch Services ---------------------------------------------------------
+// (from the DiRT 3 launcher by PipeKnight)
+static void t_LSCopyDisplayNameForURL(uint32_t *args, struct hres *r)
+{
+	if (!A(1)) { RET(paramErr); return; }
+	CFStringRef name = NULL;
+	OSStatus status = LSCopyDisplayNameForURL(hobj_unwrap(A(0)), &name);
+	if (!status) U32(A(1)) = hobj_wrap((void *)name);
+	RET(status);
+}
+
 static void t_LSOpenCFURLRef(uint32_t *args, struct hres *r)
 {
 	if (A(1)) U32(A(1)) = 0;
@@ -520,7 +530,7 @@ static struct hfn apple2_fns[] = {
 	R("_UCKeyTranslate", t_UCKeyTranslate),
 	G("_KBGetLayoutType", w_KBGetLayoutType, "u:i"), G("_LMGetKbdType", w_LMGetKbdType, "u:"),
 
-	D("_kUTTypeFileURL", 4, init_utfileurl), R("_LSOpenCFURLRef", t_LSOpenCFURLRef), R("_NSMouseInRect", t_NSMouseInRect), R("_NSRectFill", t_NSRectFill),
+	D("_kUTTypeFileURL", 4, init_utfileurl), R("_LSOpenCFURLRef", t_LSOpenCFURLRef), R("_LSCopyDisplayNameForURL", t_LSCopyDisplayNameForURL), R("_NSMouseInRect", t_NSMouseInRect), R("_NSRectFill", t_NSRectFill),
 	G("_NSSearchPathForDirectoriesInDomains", w_NSSearchPathForDirectoriesInDomains, "o:uui"),
 
 	R("_Microseconds", t_Microseconds), R("_NSUnLinkModule", t_one), R("_WaitNextEvent", t_zero),
