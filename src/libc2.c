@@ -419,6 +419,8 @@ static struct hfn libc2[] = {
 	R("_sscanf", t_sscanf), R("_vsscanf", t_vsscanf), R("_fscanf", t_fscanf),
 	R("_stat", t_stat), R("_lstat", t_lstat), R("_fstat", t_fstat),
 	R("_stat$INODE64", t_stat64), R("_lstat$INODE64", t_lstat64), R("_fstat$INODE64", t_fstat64),
+	// the 10.5 names for the same 64-bit-inode calls and layout
+	R("_stat64", t_stat64), R("_lstat64", t_lstat64), R("_fstat64", t_fstat64),
 	G("_open", w_open, "i:pii"), G("_close", close, "i:i"),
 	G("_read", w_read, "i:ipu"), G("_write", w_write, "i:ipu"),
 	G("_pread", w_pread, "i:ipul"), G("_pwrite", w_pwrite, "i:ipul"),
