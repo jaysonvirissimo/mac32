@@ -541,6 +541,7 @@ static int ui_on_main(id target, const char *sel)
 	if ([target isKindOfClass:[NSOpenGLContext class]])
 		return !strcmp(sel, "update") || !strcmp(sel, "setView:") || !strcmp(sel, "clearDrawable");
 	if (![target isKindOfClass:[NSView class]] && ![target isKindOfClass:[NSWindow class]]) return 0;
+	if ([target isKindOfClass:[NSWindow class]] && !strncmp(sel, "init", 4)) return 1;	// AppKit makes windows on the main thread only
 	static const char *const pre[] = { "display", "set", "order", "make", "close", "start", "stop",
 					   "increment", "scroll", "lockFocus", "unlockFocus", "center", NULL };
 	for (int i = 0; pre[i]; i++)
