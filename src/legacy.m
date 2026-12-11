@@ -292,6 +292,64 @@ static void t_CGContextDrawImage(uint32_t *args, struct hres *r)
 	CGImageRetain(img);
 	dispatch_async(dispatch_get_main_queue(), ^{ show_frame(w, img); CGImageRelease(img); });
 }
+// CGFloat arrays and transforms are floats in the guest
+static CGAffineTransform guest_transform(g32 g)
+{
+	const float *m = G2H(g);
+	return CGAffineTransformMake(m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+static void t_CGImageCreate(uint32_t *args, struct hres *r)
+{
+	// width, height, bitsPerComponent, bitsPerPixel, bytesPerRow, space, bitmapInfo,
+	// provider, const CGFloat *decode, bool shouldInterpolate, intent
+	CGColorSpaceRef space = hobj_unwrap(A(5));
+	CGFloat decode[2 * 8];
+	const CGFloat *d = NULL;
+	if (A(8)) {
+		size_t n = 2 * (space ? CGColorSpaceGetNumberOfComponents(space) : 1);
+		if (n > sizeof decode / sizeof *decode) n = sizeof decode / sizeof *decode;
+		for (size_t i = 0; i < n; i++) decode[i] = ((const float *)G2H(A(8)))[i];
+		d = decode;
+	}
+	RET(hobj_wrap(CGImageCreate(A(0), A(1), A(2), A(3), A(4), space, A(6), hobj_unwrap(A(7)), d,
+				    A(9) & 0xff, (CGColorRenderingIntent)A(10))));
+}
+static void t_CGPathMoveToPoint(uint32_t *args, struct hres *r)
+{
+	CGAffineTransform m;
+	if (A(1)) m = guest_transform(A(1));
+	CGPathMoveToPoint(hobj_unwrap(A(0)), A(1) ? &m : NULL, F32(A(2)), F32(A(3)));
+}
+static void t_CGPathAddLineToPoint(uint32_t *args, struct hres *r)
+{
+	CGAffineTransform m;
+	if (A(1)) m = guest_transform(A(1));
+	CGPathAddLineToPoint(hobj_unwrap(A(0)), A(1) ? &m : NULL, F32(A(2)), F32(A(3)));
+}
+static void t_CGPathAddArcToPoint(uint32_t *args, struct hres *r)
+{
+	CGAffineTransform m;
+	if (A(1)) m = guest_transform(A(1));
+	CGPathAddArcToPoint(hobj_unwrap(A(0)), A(1) ? &m : NULL, F32(A(2)), F32(A(3)), F32(A(4)), F32(A(5)), F32(A(6)));
+}
+static void t_CGContextSetLineDash(uint32_t *args, struct hres *r)
+{
+	// context, CGFloat phase, const CGFloat *lengths, size_t count
+	size_t n = A(3);
+	CGFloat *lengths = n ? calloc(n, sizeof *lengths) : NULL;
+	for (size_t i = 0; i < n; i++) lengths[i] = ((const float *)G2H(A(2)))[i];
+	CGContextSetLineDash(hobj_unwrap(A(0)), F32(A(1)), lengths, n);
+	free(lengths);
+}
+static void init_lossy(g32 a) { U32(a) = hobj_wrap((void *)kCGImageDestinationLossyCompressionQuality); }
+static void init_tiff(g32 a) { U32(a) = hobj_wrap((void *)kCGImagePropertyTIFFDictionary); }
+static void init_tiff_compression(g32 a) { U32(a) = hobj_wrap((void *)kCGImagePropertyTIFFCompression); }
+static void init_tiff_copyright(g32 a) { U32(a) = hobj_wrap((void *)kCGImagePropertyTIFFCopyright); }
+static void init_tiff_date(g32 a) { U32(a) = hobj_wrap((void *)kCGImagePropertyTIFFDateTime); }
+static void init_tiff_document(g32 a) { U32(a) = hobj_wrap((void *)kCGImagePropertyTIFFDocumentName); }
+static void init_tiff_description(g32 a) { U32(a) = hobj_wrap((void *)kCGImagePropertyTIFFImageDescription); }
+static void init_tiff_software(g32 a) { U32(a) = hobj_wrap((void *)kCGImagePropertyTIFFSoftware); }
+
 static void t_CGImageCreateWithImageInRect(uint32_t *args, struct hres *r)
 {
 	RET(hobj_wrap(CGImageCreateWithImageInRect(hobj_unwrap(A(0)), CGRectMake(F32(A(1)), F32(A(2)), F32(A(3)), F32(A(4))))));
@@ -1106,6 +1164,15 @@ static struct hfn legacy_fns[] = {
 	R("_CGImageCreateWithJPEGDataProvider", t_CGImageCreateWithJPEGDataProvider),
 	R("_CGImageCreateWithPNGDataProvider", t_CGImageCreateWithPNGDataProvider),
 	R("_CGContextDrawImage", t_CGContextDrawImage), R("_CGImageCreateWithImageInRect", t_CGImageCreateWithImageInRect),
+	R("_CGImageCreate", t_CGImageCreate), R("_CGContextSetLineDash", t_CGContextSetLineDash),
+	R("_CGPathMoveToPoint", t_CGPathMoveToPoint), R("_CGPathAddLineToPoint", t_CGPathAddLineToPoint),
+	R("_CGPathAddArcToPoint", t_CGPathAddArcToPoint),
+	G("_CGImageDestinationCreateWithURL", CGImageDestinationCreateWithURL, "o:ooio"),
+	G("_CGImageSourceGetCount", CGImageSourceGetCount, "i:o"),
+	D("_kCGImageDestinationLossyCompressionQuality", 4, init_lossy), D("_kCGImagePropertyTIFFDictionary", 4, init_tiff),
+	D("_kCGImagePropertyTIFFCompression", 4, init_tiff_compression), D("_kCGImagePropertyTIFFCopyright", 4, init_tiff_copyright),
+	D("_kCGImagePropertyTIFFDateTime", 4, init_tiff_date), D("_kCGImagePropertyTIFFDocumentName", 4, init_tiff_document),
+	D("_kCGImagePropertyTIFFImageDescription", 4, init_tiff_description), D("_kCGImagePropertyTIFFSoftware", 4, init_tiff_software),
 	R("_CMGetSystemProfile", t_CMGetSystemProfile), R("_CMCloseProfile", t_zero),
 	R("_CGDisplayRestoreColorSyncSettings", t_nothing),
 	G("_CGColorSpaceCreateWithPlatformColorSpace", w_CGColorSpaceCreateWithPlatformColorSpace, "o:p"),
