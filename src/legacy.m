@@ -1113,7 +1113,82 @@ static void t_GetProcessInformation(uint32_t *args, struct hres *r)
 	RET(noErr);
 }
 
+// ---- Mouse tracking, TSM documents, Delay ---------------------------------------
+// TrackMouseLocationWithOptions(port, options, timeout, *point, *modifiers, *result):
+// the mouse position (global, top-left origin), the modifiers, and whether the
+// button is still down; waits a little so a tracking loop does not spin
+static void t_TrackMouseLocationWithOptions(uint32_t *args, struct hres *r)
+{
+	double timeout;
+	memcpy(&timeout, args + 2, 8);
+	if (timeout > 0) usleep((useconds_t)((timeout < 0.01 ? timeout : 0.01) * 1e6));
+	CGEventRef e = CGEventCreate(NULL);
+	CGPoint p = e ? CGEventGetLocation(e) : CGPointZero;
+	if (e) CFRelease(e);
+	if (A(4)) { int16_t *pt = G2H(A(4)); pt[0] = (int16_t)p.y; pt[1] = (int16_t)p.x; }
+	if (A(5)) *(uint32_t *)G2H(A(5)) = GetCurrentEventKeyModifiers();
+	Boolean down = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+	if (A(6)) *(uint16_t *)G2H(A(6)) = down ? kMouseTrackingMouseDragged : kMouseTrackingMouseReleased;
+	RET(noErr);
+}
+// Text Services Manager documents: Cocoa handles text input, so a document
+// is only a token for the program
+static void t_NewTSMDocument(uint32_t *args, struct hres *r)
+{
+	static uint32_t next = 0x7453;	// 'tS'
+	if (A(2)) *(uint32_t *)G2H(A(2)) = __sync_add_and_fetch(&next, 1);
+	RET(noErr);
+}
+static void t_noop_ok(uint32_t *args, struct hres *r) { (void)args; RET(noErr); }
+static void t_Delay(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	usleep((useconds_t)((uint64_t)A(0) * 1000000 / 60));
+	if (A(1)) *(uint32_t *)G2H(A(1)) = TickCount();
+}
+
+// ---- CFNotificationCenter observers with the program's callback -----------------------
+struct gobserver { g32 fn, observer, center; };
+static void observer_cb(CFNotificationCenterRef center, void *ud, CFNotificationName name, const void *object, CFDictionaryRef info)
+{
+	(void)center;
+	struct gobserver *o = ud;
+	gcall(o->fn, 5, o->center, o->observer, name ? hobj_wrap((void *)name) : 0,
+	      object ? hobj_wrap((void *)object) : 0, info ? hobj_wrap((void *)info) : 0);
+}
+// AddObserver(center, observer, callback, name, object, suspensionBehavior)
+static void t_CFNotificationCenterAddObserver(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	struct gobserver *o = calloc(1, sizeof *o);
+	*o = (struct gobserver){ A(2), A(1), A(0) };
+	CFNotificationCenterAddObserver(hobj_unwrap(A(0)), o, observer_cb, A(3) ? hobj_unwrap(A(3)) : NULL,
+					A(4) ? hobj_unwrap(A(4)) : NULL, (CFNotificationSuspensionBehavior)A(5));
+}
+static void w_CFNotificationCenterPostNotification(CFNotificationCenterRef c, CFStringRef name, const void *object,
+						   CFDictionaryRef info, uint32_t now)
+{
+	CFNotificationCenterPostNotification(c, name, object, info, now & 0xff);
+}
+// CFPropertyListCreateWithData(alloc, data, options, *format, *error): the
+// format is a CFIndex (4 bytes on i386)
+static void t_CFPropertyListCreateWithData(uint32_t *args, struct hres *r)
+{
+	CFPropertyListFormat format = 0;
+	CFErrorRef error = NULL;
+	CFPropertyListRef p = CFPropertyListCreateWithData(A(0) ? hobj_unwrap(A(0)) : NULL, hobj_unwrap(A(1)), A(2),
+							   A(3) ? &format : NULL, A(4) ? &error : NULL);
+	if (A(3)) *(int32_t *)G2H(A(3)) = (int32_t)format;
+	if (A(4)) *(g32 *)G2H(A(4)) = error ? hobj_wrap((void *)error) : 0;
+	RET(p ? hobj_wrap((void *)p) : 0);
+}
+
 static struct hfn legacy_fns[] = {
+	R("_TrackMouseLocationWithOptions", t_TrackMouseLocationWithOptions), R("_NewTSMDocument", t_NewTSMDocument),
+	R("_DeleteTSMDocument", t_noop_ok), R("_Delay", t_Delay),
+	R("_CFNotificationCenterAddObserver", t_CFNotificationCenterAddObserver),
+	G("_CFNotificationCenterPostNotification", w_CFNotificationCenterPostNotification, "v:ooooB"),
+	R("_CFPropertyListCreateWithData", t_CFPropertyListCreateWithData),
 	R("_tcgetattr", t_tcgetattr), R("_tcsetattr", t_tcsetattr),
 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
 	R("_NewEventHandlerUPP", t_upp_identity), R("_DisposeEventHandlerUPP", t_nothing),

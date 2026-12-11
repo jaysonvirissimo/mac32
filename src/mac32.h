@@ -46,6 +46,7 @@ typedef void (*rawfn)(uint32_t *args, struct hres *r);
 
 void cpu_init(void);
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
+void cpu_stack_bounds(g32 *base, uint32_t *size);	// this thread's guest stack
 void cpu_fresh_stack(void);			// zeroed guest stack for main, after the initializers
 uint64_t gcall(g32 fn, int nargs, ...);
 uint64_t cpu_tsd_get(void);				// host stack slot of t_call32; restore it after

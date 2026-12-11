@@ -177,6 +177,13 @@ void cpu_thread_init(uint32_t stack_size)
 	pthread_setspecific(stack_key, (void *)(uintptr_t)base);
 }
 
+// This thread's guest stack: its lowest address and its size (0 if it has none)
+void cpu_stack_bounds(g32 *base, uint32_t *size)
+{
+	*base = (g32)(uintptr_t)pthread_getspecific(stack_key);
+	*size = *base && guest_stack_top ? guest_stack_top + 64 - *base : 0;
+}
+
 // Give this thread's guest stack back as fresh zeroed pages. The program's
 // initializers ran on it; main runs on it next, and on a Mac it gets stack
 // that nothing has used yet. Some programs read locals they never set and
