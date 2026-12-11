@@ -39,6 +39,7 @@ void thunks_zlib_init(void);
 void thunks_audio_init(void);
 void thunks_sndmgr_init(void);
 void thunks_openal_init(void);
+void thunks_legacy_crypto_init(void);
 void thunks_apple2_init(void);
 void thunks_legacy_init(void);
 void thunks_cg_init(void);
