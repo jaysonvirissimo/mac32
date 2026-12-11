@@ -14,6 +14,33 @@
 
 // Boolean / OSErr results: the host leaves junk above the low byte/half
 static int w_CFBooleanGetValue(CFBooleanRef b) { return CFBooleanGetValue(b) ? 1 : 0; }
+// Date conversions: LongDateTime is a 64-bit count of seconds since 1904,
+// two stack slots when passed by value.
+static void t_UCConvertCFAbsoluteTimeToLongDateTime(uint32_t *args, struct hres *r)
+{
+	double t;
+	memcpy(&t, args, 8);
+	LongDateTime out = 0;
+	OSStatus rc = UCConvertCFAbsoluteTimeToLongDateTime(t, &out);
+	if (!rc && A(2)) memcpy(G2H(A(2)), &out, 8);
+	RET(rc);
+}
+static void t_UCConvertLongDateTimeToCFAbsoluteTime(uint32_t *args, struct hres *r)
+{
+	LongDateTime in;
+	memcpy(&in, args, 8);
+	CFAbsoluteTime out = 0;
+	OSStatus rc = UCConvertLongDateTimeToCFAbsoluteTime(in, &out);
+	if (!rc && A(2)) memcpy(G2H(A(2)), &out, 8);
+	RET(rc);
+}
+static void t_UCConvertSecondsToCFAbsoluteTime(uint32_t *args, struct hres *r)
+{
+	CFAbsoluteTime out = 0;
+	OSStatus rc = UCConvertSecondsToCFAbsoluteTime(A(0), &out);
+	if (!rc && A(1)) memcpy(G2H(A(1)), &out, 8);
+	RET(rc);
+}
 static CFStringRef w_CSCopyUserName(int short_name) { return CSCopyUserName(short_name != 0); }
 static int w_Gestalt(uint32_t sel, int32_t *resp) { SInt32 v = 0; OSErr e = Gestalt(sel, &v); if (resp) *resp = v; return e; }
 // The launcher brings itself forward with the old Carbon call, which modern
@@ -694,6 +721,9 @@ static struct hfn apple[] = {
 	G("_IOBSDNameMatching", IOBSDNameMatching, "o:uup"),
 	// Carbon
 	G("_Gestalt", w_Gestalt, "i:up"), G("_CSCopyUserName", w_CSCopyUserName, "o:i"),
+	R("_UCConvertCFAbsoluteTimeToLongDateTime", t_UCConvertCFAbsoluteTimeToLongDateTime),
+	R("_UCConvertLongDateTimeToCFAbsoluteTime", t_UCConvertLongDateTimeToCFAbsoluteTime),
+	R("_UCConvertSecondsToCFAbsoluteTime", t_UCConvertSecondsToCFAbsoluteTime),
 	G("_GetCurrentEventButtonState", w_GetCurrentEventButtonState, "u:"),
 	G("_GetCurrentKeyModifiers", GetCurrentKeyModifiers, "u:"),
 	G("_SetFrontProcess", w_SetFrontProcess, "i:p"),
