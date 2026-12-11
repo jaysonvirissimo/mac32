@@ -10,12 +10,150 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 #include <mach/mach.h>
+#include <stdatomic.h>
 #include "thunks.h"
 
 #define U32(a) (*(uint32_t *)G2H(a))
 static float F32(uint32_t w) { float f; memcpy(&f, &w, 4); return f; }
 
 // ---- CoreFoundation -----------------------------------------------------------
+// CFAllocatorCreate: CoreFoundation gets host callbacks that call the
+// program's own. The program's context is copied, since CoreFoundation
+// keeps using it after the call returns. (From the DiRT 3 launcher by
+// PipeKnight.)
+struct allocator32 {
+	uint32_t version;
+	g32 info, retain, release, description, allocate, reallocate, deallocate, preferred;
+};
+
+struct allocator_bridge {
+	struct allocator32 guest;
+	atomic_uint references;
+};
+
+static const void *retain_allocator_info(const void *info)
+{
+	struct allocator_bridge *bridge = (void *)info;
+	if (bridge->guest.retain)
+		bridge->guest.info = (g32)gcall(bridge->guest.retain, 1, bridge->guest.info);
+	atomic_fetch_add_explicit(&bridge->references, 1, memory_order_relaxed);
+	return bridge;
+}
+
+static void drop_allocator_bridge(struct allocator_bridge *bridge)
+{
+	if (atomic_fetch_sub_explicit(&bridge->references, 1, memory_order_acq_rel) == 1)
+		free(bridge);
+}
+
+static void release_allocator_info(const void *info)
+{
+	struct allocator_bridge *bridge = (void *)info;
+	if (bridge->guest.release)
+		gcall(bridge->guest.release, 1, bridge->guest.info);
+	drop_allocator_bridge(bridge);
+}
+
+static CFStringRef describe_allocator_info(const void *info)
+{
+	const struct allocator_bridge *bridge = info;
+	return hobj_unwrap((g32)gcall(bridge->guest.description, 1, bridge->guest.info));
+}
+
+static void *allocate_with_guest(CFIndex size, CFOptionFlags hint, void *info)
+{
+	const struct allocator_bridge *bridge = info;
+	if (size < 0 || size > INT32_MAX) return NULL;
+	g32 p = (g32)gcall(bridge->guest.allocate, 3, (uint32_t)size, (uint32_t)hint, bridge->guest.info);
+	return p ? G2H(p) : NULL;
+}
+
+static void *reallocate_with_guest(void *ptr, CFIndex size, CFOptionFlags hint, void *info)
+{
+	const struct allocator_bridge *bridge = info;
+	if ((uintptr_t)ptr >= LOW_END || size < 0 || size > INT32_MAX) return NULL;
+	g32 p = (g32)gcall(bridge->guest.reallocate, 4, H2G(ptr), (uint32_t)size,
+		(uint32_t)hint, bridge->guest.info);
+	return p ? G2H(p) : NULL;
+}
+
+static void deallocate_with_guest(void *ptr, void *info)
+{
+	const struct allocator_bridge *bridge = info;
+	if ((uintptr_t)ptr >= LOW_END) die("CFAllocator: pointer outside guest address space");
+	gcall(bridge->guest.deallocate, 2, H2G(ptr), bridge->guest.info);
+}
+
+static CFIndex preferred_guest_size(CFIndex size, CFOptionFlags hint, void *info)
+{
+	const struct allocator_bridge *bridge = info;
+	if (size < 0 || size > INT32_MAX) return size;
+	return (int32_t)gcall(bridge->guest.preferred, 3, (uint32_t)size,
+		(uint32_t)hint, bridge->guest.info);
+}
+
+static void t_CFAllocatorCreate(uint32_t *args, struct hres *r)
+{
+	const struct allocator32 *guest = A(1) ? G2H(A(1)) : NULL;
+	if (!guest || guest->version != 0 || !guest->allocate) { RET(0); return; }
+	struct allocator_bridge *bridge = malloc(sizeof *bridge);
+	if (!bridge) { RET(0); return; }
+	bridge->guest = *guest;
+	atomic_init(&bridge->references, 1);
+	CFAllocatorContext host = {
+		.version = 0,
+		.info = bridge,
+		.retain = retain_allocator_info,
+		.release = release_allocator_info,
+		.copyDescription = guest->description ? describe_allocator_info : NULL,
+		.allocate = allocate_with_guest,
+		.reallocate = guest->reallocate ? reallocate_with_guest : NULL,
+		.deallocate = guest->deallocate ? deallocate_with_guest : NULL,
+		.preferredSize = guest->preferred ? preferred_guest_size : NULL,
+	};
+	CFAllocatorRef allocator = CFAllocatorCreate(hobj_unwrap(A(0)), &host);
+	drop_allocator_bridge(bridge);
+	RET(hobj_wrap((void *)allocator));
+}
+
+// Memory asked of an allocator directly must be below 4 GB. An allocator the
+// program made already hands out its own memory; for the system ones, whose
+// memory the program could not address, the guest heap stands in.
+static int allocator_is_guest(CFAllocatorRef a)
+{
+	if (!a) a = CFAllocatorGetDefault();
+	CFAllocatorContext c;
+	CFAllocatorGetContext(a, &c);
+	return c.allocate == allocate_with_guest;
+}
+
+static g32 w_CFAllocatorAllocate(CFAllocatorRef a, int32_t size, uint32_t hint)
+{
+	if (size <= 0) return 0;
+	if (!allocator_is_guest(a)) return gmalloc((uint32_t)size);
+	void *p = CFAllocatorAllocate(a, size, hint);
+	return p ? H2G(p) : 0;
+}
+
+static g32 w_CFAllocatorReallocate(CFAllocatorRef a, g32 ptr, int32_t size, uint32_t hint)
+{
+	if (!allocator_is_guest(a)) {
+		// CFAllocatorReallocate: no pointer allocates, no size frees
+		if (ptr && size <= 0) { gfree(ptr); return 0; }
+		if (size <= 0) return 0;
+		return ptr ? grealloc(ptr, (uint32_t)size) : gmalloc((uint32_t)size);
+	}
+	void *p = CFAllocatorReallocate(a, ptr ? G2H(ptr) : NULL, size, hint);
+	return p ? H2G(p) : 0;
+}
+
+static void w_CFAllocatorDeallocate(CFAllocatorRef a, g32 ptr)
+{
+	if (!ptr) return;
+	if (!allocator_is_guest(a)) gfree(ptr);
+	else CFAllocatorDeallocate(a, G2H(ptr));
+}
+
 static void t_CFDictionaryGetValueIfPresent(uint32_t *args, struct hres *r)
 {
 	const void *v = NULL;
@@ -296,6 +434,10 @@ static struct hfn apple2_fns[] = {
 	G("_CFRunLoopStop", CFRunLoopStop, "v:o"), G("_CFRunLoopWakeUp", CFRunLoopWakeUp, "v:o"),
 	D("_kCFRunLoopDefaultMode", 4, init_rlmode), D("_kCFRunLoopCommonModes", 4, init_rlcommon),
 	G("_CFRunLoopRemoveSource", CFRunLoopRemoveSource, "v:ooo"),
+	R("_CFAllocatorCreate", t_CFAllocatorCreate),
+	G("_CFAllocatorAllocate", w_CFAllocatorAllocate, "u:oiu"),
+	G("_CFAllocatorReallocate", w_CFAllocatorReallocate, "u:ouiu"),
+	G("_CFAllocatorDeallocate", w_CFAllocatorDeallocate, "v:ou"),
 	G("_CFBundleGetInfoDictionary", CFBundleGetInfoDictionary, "o:o"),
 	// a real event tap needs the Accessibility permission, which mac32 does not
 	// have: return no tap, as macOS does (SDL copes; VLC 1.1's media keys assert).
