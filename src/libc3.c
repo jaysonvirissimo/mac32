@@ -387,6 +387,64 @@ static void t_localeconv(uint32_t *args, struct hres *r)
 	RET(lconv_buf);
 }
 
+// ---- math class tests, wide stdio, locale variants (Deus Ex: HR) ---------------
+static int w_isnand(double d) { return isnan(d); }
+static int w_isinfd(double d) { return isinf(d); }
+static int w_isinff(float f) { return isinf(f); }
+static int w_isfinitef(float f) { return isfinite(f); }
+static float w_frexpf(float x, uint32_t e) { int ee; float v = frexpf(x, &ee); *(int32_t *)G2H(e) = ee; return v; }
+static void t_localeconv_l(uint32_t *args, struct hres *r) { t_localeconv(args, r); }	// locale_t ignored: the C locale
+// regcomp is not bridged, so no regex_t of the program holds host memory
+static void t_regfree(uint32_t *args, struct hres *r) { (void)args; (void)r; }
+static void t_getprogname(uint32_t *args, struct hres *r) { (void)args; RET(g_progname); }
+// struct timeb (i386): time_t time, unsigned short millitm, short timezone, short dstflag
+static void t_ftime(uint32_t *args, struct hres *r)
+{
+	struct timeval tv;
+	struct timezone tz;
+	gettimeofday(&tv, &tz);
+	uint8_t *p = G2H(A(0));
+	*(int32_t *)p = (int32_t)tv.tv_sec;
+	*(uint16_t *)(p + 4) = (uint16_t)(tv.tv_usec / 1000);
+	*(int16_t *)(p + 6) = (int16_t)tz.tz_minuteswest;
+	*(int16_t *)(p + 8) = (int16_t)tz.tz_dsttime;
+	RET(0);
+}
+static uint32_t w_wcstoul(const wchar_t *s, uint32_t endp, int base)
+{
+	wchar_t *e;
+	unsigned long v = wcstoul(s, &e, base);
+	if (endp) *(g32 *)G2H(endp) = H2G(e);
+	if (v > 0xffffffffUL) { errno = ERANGE; v = 0xffffffffUL; }
+	return (uint32_t)v;
+}
+static uint64_t w_wcstoull(const wchar_t *s, uint32_t endp, int base)
+{
+	wchar_t *e;
+	unsigned long long v = wcstoull(s, &e, base);
+	if (endp) *(g32 *)G2H(endp) = H2G(e);
+	return v;
+}
+// long double is x87 extended on i386: the result goes back in st0
+static void t_wcstold(uint32_t *args, struct hres *r)
+{
+	wchar_t *e;
+	double v = wcstod(G2H(A(0)), &e);
+	if (A(1)) *(g32 *)G2H(A(1)) = H2G(e);
+	r->st0 = v;
+	r->flags |= F_ST0;
+}
+static void t_vswscanf(uint32_t *args, struct hres *r)
+{
+	char *in = w2u(G2H(A(0))), *f = w2u(G2H(A(1)));
+	extern int mac32_sscanf(const char *s, const char *fmt, const uint32_t *ap);
+	RET(mac32_sscanf(in, f, G2H(A(2))));
+	free(in); free(f);
+}
+static uint32_t w_getwc(uint32_t f) { return (uint32_t)getwc(gfile_host(f)); }
+static uint32_t w_fputwc(uint32_t c, uint32_t f) { return (uint32_t)fputwc((wchar_t)c, gfile_host(f)); }
+static uint32_t w_ungetwc(uint32_t c, uint32_t f) { return (uint32_t)ungetwc((wint_t)c, gfile_host(f)); }
+
 // ---- OSAtomic / OSSpinLock (guest pointers are 32-bit, so Ptr ops are 32-bit ops)
 #include <libkern/OSAtomic.h>
 static int32_t a_add32(int32_t v, volatile int32_t *p) { return __sync_add_and_fetch(p, v); }
@@ -715,6 +773,12 @@ static struct hfn libc3[] = {
 	R("_clearerr", t_clearerr), R("_tmpfile", t_tmpfile), R("_tmpnam", t_tmpnam), R("_freopen", t_freopen),
 	G("_clock", w_clock, "u:"), G("_difftime", w_difftime, "d:ii"), G("_finite", w_finite, "i:d"),
 	G("_strcoll", strcoll, "i:pp"), R("_localeconv", t_localeconv),
+G("___isnand", w_isnand, "i:d"), G("___isinfd", w_isinfd, "i:d"), G("___isinff", w_isinff, "i:f"),
+G("___isfinitef", w_isfinitef, "i:f"), G("_frexpf", w_frexpf, "f:fp"), G("_nextafterf", nextafterf, "f:ff"),
+R("_localeconv_l", t_localeconv_l), R("_regfree", t_regfree), R("_getprogname", t_getprogname), R("_ftime", t_ftime),
+G("_wcstoul", w_wcstoul, "u:ppi"), G("_wcstoull", w_wcstoull, "l:ppi"), R("_wcstold", t_wcstold),
+R("_vswscanf", t_vswscanf), G("_getwc", w_getwc, "u:u"), G("_fputwc", w_fputwc, "u:uu"), G("_ungetwc", w_ungetwc, "u:uu"),
+G("_strnstr", strnstr, "p:ppu"),
 	// audio units: src/audio.c; pulling samples out of a unit is not bridged
 	R("_AudioUnitRender", t_audio_err),
 	// curl (server browser / news): not available yet
