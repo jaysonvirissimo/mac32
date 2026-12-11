@@ -704,6 +704,21 @@ static int w_SameProcess(const ProcessSerialNumber *a, const ProcessSerialNumber
 static CFDictionaryRef w_ProcessInformationCopyDictionary(const ProcessSerialNumber *p, uint32_t m) { return ProcessInformationCopyDictionary(p, m); }
 static int w_SetEventParameter(EventRef e, uint32_t name, uint32_t type, uint32_t size, const void *data) { return SetEventParameter(e, name, type, size, data); }
 
+// Events the program makes itself and sends to a target: real ones, so its
+// handlers run. (From the DiRT 3 launcher by PipeKnight.)
+static void t_CreateEvent(uint32_t *args, struct hres *r)
+{
+	// allocator, class, kind, EventTime (a double: two words), attributes, *event
+	if (!A(6)) { RET(paramErr); return; }
+	EventTime time;
+	memcpy(&time, args + 3, sizeof time);
+	EventRef event = NULL;
+	OSStatus status = CreateEvent(hobj_unwrap(A(0)), A(1), A(2), time, A(5), &event);
+	if (status == noErr) U32(A(6)) = hobj_wrap(event);
+	RET(status);
+}
+static void w_ReleaseEvent(EventRef event) { if (event) ReleaseEvent(event); }
+
 // ---- Process Manager -------------------------------------------------------
 // GetProcessInformation fills a record whose i386 layout has 4-byte pointers
 // and, for the application, an FSSpec (volume, parent folder, Pascal name)
@@ -831,6 +846,12 @@ static struct hfn legacy_fns[] = {
 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
 	R("_NewEventHandlerUPP", t_upp_identity), R("_DisposeEventHandlerUPP", t_nothing),
 	R("_InstallEventHandler", t_InstallEventHandler),
+	R("_CreateEvent", t_CreateEvent), G("_RetainEvent", RetainEvent, "o:o"),
+	G("_ReleaseEvent", w_ReleaseEvent, "v:o"), G("_GetEventTime", GetEventTime, "d:o"),
+	G("_GetEventDispatcherTarget", GetEventDispatcherTarget, "o:"),
+	G("_SendEventToEventTarget", SendEventToEventTarget, "i:oo"),
+	G("_AddEventTypesToHandler", AddEventTypesToHandler, "i:oup"),
+	G("_RemoveEventTypesFromHandler", RemoveEventTypesFromHandler, "i:oup"),
 	G("_GetApplicationEventTarget", w_GetApplicationEventTarget, "o:"), G("_GetMainEventQueue", w_GetMainEventQueue, "o:"),
 	G("_GetEventClass", w_GetEventClass, "u:o"), G("_GetEventKind", w_GetEventKind, "u:o"),
 	G("_RemoveEventHandler", w_RemoveEventHandler, "i:o"), G("_CallNextEventHandler", w_CallNextEventHandler, "i:oo"),

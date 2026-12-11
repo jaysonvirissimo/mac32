@@ -708,8 +708,7 @@ static struct hfn libc3[] = {
 	R("_curl_global_init", t_noop0), R("_curl_easy_init", t_noop0), R("_curl_easy_cleanup", t_noop0),
 	R("_curl_easy_setopt", t_curl_fail), R("_curl_easy_perform", t_curl_fail), R("_curl_easy_getinfo", t_curl_fail),
 	// Carbon event/window calls: the Cocoa launcher drives events, so report "no events"
-	R("_ReceiveNextEvent", t_event_timeout), R("_GetEventDispatcherTarget", t_noop0),
-	R("_SendEventToEventTarget", t_noop0), R("_ReleaseEvent", t_noop0),
+	R("_ReceiveNextEvent", t_event_timeout),
 	R("_ConvertEventRefToEventRecord", t_noop0), R("_AEProcessAppleEvent", t_noop0),
 	R("_ShowWindow", t_noop0), R("_CollapseWindow", t_noop0), R("_SetUserFocusWindow", t_noop0),
 	R("_InvalWindowRect", t_noop0),
