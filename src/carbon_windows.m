@@ -1,0 +1,453 @@
+// Carbon windows as Cocoa windows. 64-bit HIToolbox no longer makes Carbon
+// windows reliably (ShowWindow on one traps on macOS 26), so a WindowRef here
+// is an NSWindow: HIWindowCreate and CreateNewWindow make one, and
+// -[NSWindow initWithWindowRef:] hands the same window back. Carbon global
+// coordinates have their origin at the top left of the main display, y down.
+// (Window classes, attributes, properties and event targets come from the
+// mac32 patch of the DiRT 3 Apple Silicon launcher.)
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <objc/runtime.h>
+#include <pthread.h>
+#include "thunks.h"
+
+// the windows made here: only these are treated as objects
+static CFMutableSetRef made;
+static pthread_mutex_t made_lock = PTHREAD_MUTEX_INITIALIZER;
+static int is_made(const void *handle)
+{
+	if (!handle) return 0;
+	pthread_mutex_lock(&made_lock);
+	int yes = made && CFSetContainsValue(made, handle);
+	pthread_mutex_unlock(&made_lock);
+	return yes;
+}
+static NSWindow *cocoa_window(void *handle)
+{
+	if (is_made(handle)) return (NSWindow *)handle;
+	id object = (id)handle;		// a window the program got from Cocoa
+	return handle && [object isKindOfClass:[NSWindow class]] ? object : nil;
+}
+
+static void on_main(void (^block)(void))
+{
+	if ([NSThread isMainThread]) block();
+	else dispatch_sync(dispatch_get_main_queue(), block);
+}
+
+static CGFloat main_height(void) { return NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0; }
+static NSRect from_carbon(CGRect r) { return NSMakeRect(r.origin.x, main_height() - r.origin.y - r.size.height, r.size.width, r.size.height); }
+static CGRect to_carbon(NSRect r) { return CGRectMake(r.origin.x, main_height() - r.origin.y - r.size.height, r.size.width, r.size.height); }
+
+static NSWindowStyleMask style_for(WindowClass cls, uint32_t attributes)
+{
+	if (cls == kPlainWindowClass || cls == kOverlayWindowClass || (attributes & kWindowNoTitleBarAttribute))
+		return NSWindowStyleMaskBorderless;
+	NSWindowStyleMask style = NSWindowStyleMaskTitled;
+	if (attributes & kWindowCloseBoxAttribute) style |= NSWindowStyleMaskClosable;
+	if (attributes & kWindowCollapseBoxAttribute) style |= NSWindowStyleMaskMiniaturizable;
+	if (attributes & kWindowResizableAttribute) style |= NSWindowStyleMaskResizable;
+	return style;
+}
+
+static uint32_t attributes_of(NSWindow *window)
+{
+	NSWindowStyleMask style = window.styleMask;
+	uint32_t attributes = kWindowCompositingAttribute;
+	if (style & NSWindowStyleMaskClosable) attributes |= kWindowCloseBoxAttribute;
+	if (style & NSWindowStyleMaskMiniaturizable) attributes |= kWindowCollapseBoxAttribute;
+	if (style & NSWindowStyleMaskResizable) attributes |= kWindowResizableAttribute | kWindowFullZoomAttribute;
+	if (!(style & NSWindowStyleMaskTitled)) attributes |= kWindowNoTitleBarAttribute;
+	return attributes;
+}
+
+static NSWindow *make_window(WindowClass cls, uint32_t attributes, CGRect content)
+{
+	__block NSWindow *window = nil;
+	on_main(^{
+		window = [[NSWindow alloc] initWithContentRect:from_carbon(content) styleMask:style_for(cls, attributes)
+						      backing:NSBackingStoreBuffered defer:NO];
+		window.releasedWhenClosed = NO;
+		if (cls == kFloatingWindowClass || cls == kUtilityWindowClass) window.level = NSFloatingWindowLevel;
+	});
+	pthread_mutex_lock(&made_lock);
+	if (!made) made = CFSetCreateMutable(NULL, 0, NULL);
+	CFSetAddValue(made, window);
+	pthread_mutex_unlock(&made_lock);
+	return window;
+}
+
+// HIWindowCreate's attributes are a 0-ended list of bit numbers (bit n is 1 << (n - 1))
+static OSStatus w_HIWindowCreate(uint32_t cls, const int32_t *bits, const void *definition, uint32_t space,
+				 const CGRect *bounds, void **out)
+{
+	if (!bounds || !out) return paramErr;
+	uint32_t attributes = 0;
+	for (const int32_t *b = bits; b && *b; b++) if (*b > 0 && *b <= 32) attributes |= 1u << (*b - 1);
+	*out = make_window(cls, attributes, *bounds);
+	return noErr;
+}
+static OSStatus w_CreateNewWindow(uint32_t cls, uint32_t attributes, const int16_t *rect, void **out)
+{
+	if (!rect || !out) return paramErr;	// Rect: top, left, bottom, right
+	*out = make_window(cls, attributes, CGRectMake(rect[1], rect[0], rect[3] - rect[1], rect[2] - rect[0]));
+	return noErr;
+}
+static void w_DisposeWindow(void *handle)
+{
+	NSWindow *window = cocoa_window(handle);
+	if (!window) return;
+	on_main(^{ [window orderOut:nil]; [window close]; });
+	if (is_made(handle)) {
+		pthread_mutex_lock(&made_lock);
+		CFSetRemoveValue(made, handle);
+		pthread_mutex_unlock(&made_lock);
+		[window release];
+	}
+}
+
+// [[NSWindow alloc] initWithWindowRef:ref] is the window ref already is
+static IMP original_init_with_window_ref;
+static id init_with_window_ref(id self, SEL _cmd, void *ref)
+{
+	if (is_made(ref)) {
+		[self release];
+		return [(id)ref retain];
+	}
+	return original_init_with_window_ref ? ((id (*)(id, SEL, void *))original_init_with_window_ref)(self, _cmd, ref) : nil;
+}
+
+static void w_ShowWindow(void *handle) { NSWindow *w = cocoa_window(handle); on_main(^{ [w orderFront:nil]; }); }
+static void w_HideWindow(void *handle) { NSWindow *w = cocoa_window(handle); on_main(^{ [w orderOut:nil]; }); }
+static void w_SelectWindow(void *handle) { NSWindow *w = cocoa_window(handle); on_main(^{ [w makeKeyAndOrderFront:nil]; }); }
+static int w_IsWindowVisible(void *handle) { return cocoa_window(handle).isVisible; }
+static int w_IsWindowActive(void *handle) { return cocoa_window(handle).isKeyWindow; }
+static int w_IsWindowCollapsed(void *handle) { return cocoa_window(handle).isMiniaturized; }
+static int w_IsWindowCollapsable(void *handle) { return (cocoa_window(handle).styleMask & NSWindowStyleMaskMiniaturizable) != 0; }
+static OSStatus w_SetWindowAlpha(void *handle, float alpha)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	on_main(^{ w.alphaValue = alpha; });
+	return noErr;
+}
+static OSStatus w_SetWindowTitleWithCFString(void *handle, CFStringRef title)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	on_main(^{ w.title = title ? (NSString *)title : @""; });
+	return noErr;
+}
+
+static OSStatus w_HIWindowGetBounds(void *handle, uint32_t region, uint32_t space, CGRect *out)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w || !out) return paramErr;
+	NSRect frame = w.frame;
+	*out = to_carbon(region == kWindowContentRgn ? [w contentRectForFrameRect:frame] : frame);
+	if (space == kHICoordSpaceWindow) out->origin = CGPointZero;
+	return noErr;
+}
+static OSStatus w_HIWindowSetBounds(void *handle, uint32_t region, uint32_t space, const CGRect *bounds)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w || !bounds) return paramErr;
+	CGRect b = *bounds;
+	on_main(^{
+		NSRect r = from_carbon(b);
+		[w setFrame:region == kWindowContentRgn ? [w frameRectForContentRect:r] : r display:YES];
+	});
+	return noErr;
+}
+// MoveWindow places the content's top left; MoveWindowStructure the frame's
+static void w_MoveWindow(void *handle, int h, int v, int front)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return;
+	on_main(^{
+		NSRect content = [w contentRectForFrameRect:w.frame];
+		[w setFrame:[w frameRectForContentRect:from_carbon(CGRectMake(h, v, content.size.width, content.size.height))] display:YES];
+		if (front) [w makeKeyAndOrderFront:nil];
+	});
+}
+static OSStatus w_MoveWindowStructure(void *handle, int h, int v)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	on_main(^{ [w setFrameTopLeftPoint:NSMakePoint(h, main_height() - v)]; });
+	return noErr;
+}
+static OSStatus w_RepositionWindow(void *handle, void *parent, uint32_t method)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	on_main(^{ [w center]; });
+	return noErr;
+}
+static OSStatus w_SetWindowResizeLimits(void *handle, const float *min, const float *max)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	on_main(^{
+		if (min) w.contentMinSize = NSMakeSize(min[0], min[1]);
+		if (max) w.contentMaxSize = NSMakeSize(max[0], max[1]);
+	});
+	return noErr;
+}
+static OSStatus w_GetWindowResizeLimits(void *handle, float *min, float *max)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	if (min) { min[0] = (float)w.contentMinSize.width; min[1] = (float)w.contentMinSize.height; }
+	if (max) { max[0] = (float)w.contentMaxSize.width; max[1] = (float)w.contentMaxSize.height; }
+	return noErr;
+}
+
+static int w_HIWindowTestAttribute(void *handle, int bit)
+{
+	NSWindow *w = cocoa_window(handle);
+	return w && bit > 0 && bit <= 32 && (attributes_of(w) & (1u << (bit - 1)));
+}
+static OSStatus w_HIWindowChangeAttributes(void *handle, const int32_t *set, const int32_t *clear)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	uint32_t on = 0, off = 0;
+	for (const int32_t *b = set; b && *b; b++) if (*b > 0 && *b <= 32) on |= 1u << (*b - 1);
+	for (const int32_t *b = clear; b && *b; b++) if (*b > 0 && *b <= 32) off |= 1u << (*b - 1);
+	on_main(^{
+		NSWindowStyleMask style = w.styleMask;
+		if (on & kWindowResizableAttribute) style |= NSWindowStyleMaskResizable;
+		if (off & kWindowResizableAttribute) style &= ~NSWindowStyleMaskResizable;
+		if (on & kWindowCloseBoxAttribute) style |= NSWindowStyleMaskClosable;
+		if (off & kWindowCloseBoxAttribute) style &= ~NSWindowStyleMaskClosable;
+		if (on & kWindowCollapseBoxAttribute) style |= NSWindowStyleMaskMiniaturizable;
+		if (off & kWindowCollapseBoxAttribute) style &= ~NSWindowStyleMaskMiniaturizable;
+		if (on & kWindowNoTitleBarAttribute) style = NSWindowStyleMaskBorderless;
+		if ((off & kWindowNoTitleBarAttribute) && style == NSWindowStyleMaskBorderless) style = NSWindowStyleMaskTitled;
+		w.styleMask = style;
+	});
+	return noErr;
+}
+static OSStatus w_HIWindowChangeAvailability(void *handle, uint32_t set, uint32_t clear)
+{
+	return cocoa_window(handle) ? noErr : paramErr;	// Exposé and Spaces options: nothing to do
+}
+
+static OSStatus w_HIWindowGetGreatestAreaDisplay(void *handle, uint32_t region, uint32_t space, uint32_t *display, CGRect *bounds)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	NSScreen *screen = w.screen ?: NSScreen.mainScreen;
+	CGDirectDisplayID id = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+	if (display) *display = id;
+	if (bounds) *bounds = CGDisplayBounds(id);
+	return noErr;
+}
+static OSStatus w_HIWindowFindAtLocation(const float *point, uint32_t space, void *start, uint32_t options,
+					 void **out, int16_t *part, float *local)
+{
+	if (!point) return paramErr;
+	NSPoint p = NSMakePoint(point[0], main_height() - point[1]);
+	NSInteger number = [NSWindow windowNumberAtPoint:p belowWindowWithWindowNumber:0];
+	NSWindow *w = [NSApp windowWithWindowNumber:number];
+	if (out) *out = w;
+	if (!w) return errWindowNotFound;
+	if (part) *part = NSPointInRect(p, [w contentRectForFrameRect:w.frame]) ? inContent : inStructure;
+	if (local) {
+		CGRect frame = to_carbon(w.frame);
+		local[0] = (float)(point[0] - frame.origin.x);
+		local[1] = (float)(point[1] - frame.origin.y);
+	}
+	return noErr;
+}
+
+static OSStatus w_HIWindowFlush(void *handle)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	on_main(^{ [w displayIfNeeded]; });
+	return noErr;
+}
+static NSView *w_HIViewGetRoot(void *handle) { return cocoa_window(handle).contentView; }
+static OSStatus w_HIViewSetSubviewsNeedDisplayInShape(id view, void *shape)
+{
+	if (![view isKindOfClass:[NSView class]]) return paramErr;
+	on_main(^{ [view setNeedsDisplay:YES]; });
+	return noErr;
+}
+static OSStatus w_DisableScreenUpdates(void) { NSDisableScreenUpdates(); return noErr; }
+static OSStatus w_EnableScreenUpdates(void) { NSEnableScreenUpdates(); return noErr; }
+
+static OSStatus w_GetWindowClass(void *handle, uint32_t *result)
+{
+	NSWindow *window = cocoa_window(handle);
+	if (!window || !result) return paramErr;
+	if (window.sheetParent) *result = kSheetWindowClass;
+	else if ([window isKindOfClass:[NSPanel class]]) *result = kUtilityWindowClass;
+	else if (window.styleMask & NSWindowStyleMaskTitled) *result = kDocumentWindowClass;
+	else *result = kPlainWindowClass;
+	return noErr;
+}
+static NSWindow *active_nonfloating_window(void)
+{
+	NSWindow *key = NSApp.keyWindow;
+	if (key && !([key isKindOfClass:[NSPanel class]] && [(NSPanel *)key isFloatingPanel])) return key;
+	return NSApp.mainWindow;
+}
+static NSWindow *w_ActiveNonFloatingWindow(void)
+{
+	__block NSWindow *window;
+	on_main(^{ window = active_nonfloating_window(); });
+	return window;
+}
+static NSWindow *w_GetNextWindow(void *handle)
+{
+	NSWindow *window = cocoa_window(handle);
+	if (!window) return nil;
+	NSArray<NSWindow *> *windows = [NSApp orderedWindows];
+	NSUInteger index = [windows indexOfObjectIdenticalTo:window];
+	return index != NSNotFound && index + 1 < windows.count ? windows[index + 1] : nil;
+}
+static NSWindow *w_GetFrontWindowOfClass(uint32_t cls, int visible)
+{
+	for (NSWindow *w in [NSApp orderedWindows]) {
+		uint32_t c = 0;
+		if (visible && !w.isVisible) continue;
+		if (cls == kAllWindowClasses || (!w_GetWindowClass(w, &c) && c == cls)) return w;
+	}
+	return nil;
+}
+static OSStatus w_SetThemeWindowBackground(void *handle, int32_t brush, int update)
+{
+	NSWindow *window = cocoa_window(handle);
+	if (!window) return paramErr;
+	CGColorRef color = NULL;
+	OSStatus status = HIThemeBrushCreateCGColor((ThemeBrush)brush, &color);
+	if (status == noErr && color) {
+		on_main(^{
+			window.backgroundColor = [NSColor colorWithCGColor:color];
+			if (update) [window.contentView setNeedsDisplay:YES];
+		});
+		CGColorRelease(color);
+	}
+	return status;
+}
+
+// ---- event targets: HIObjects that stand for a window or view ----
+static OSStatus target_lifecycle(EventHandlerCallRef call, EventRef event, void *context)
+{
+	if (GetEventKind(event) == kEventHIObjectConstruct)
+		return SetEventParameter(event, kEventParamHIObjectInstance, typeVoidPtr, sizeof context, &context);
+	return noErr;
+}
+static EventTargetRef carbon_target(id owner)
+{
+	if (!owner) return NULL;
+	static char target_key;
+	HIObjectRef object = (HIObjectRef)objc_getAssociatedObject(owner, &target_key);
+	if (!object) {
+		static dispatch_once_t once;
+		static OSStatus status;
+		CFStringRef class_id = CFSTR("com.khesin.mac32.CarbonWindowTarget");
+		dispatch_once(&once, ^{
+			const EventTypeSpec types[] = {
+				{kEventClassHIObject, kEventHIObjectConstruct},
+				{kEventClassHIObject, kEventHIObjectDestruct},
+			};
+			status = HIObjectRegisterSubclass(class_id, NULL, 0, target_lifecycle, 2, types, NULL, NULL);
+		});
+		if (status != noErr || HIObjectCreate(class_id, NULL, &object) != noErr) return NULL;
+		objc_setAssociatedObject(owner, &target_key, (id)object, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		CFRelease(object);
+	}
+	return HIObjectGetEventTarget(object);
+}
+static EventTargetRef w_GetWindowEventTarget(void *handle) { return carbon_target(cocoa_window(handle)); }
+static EventTargetRef w_GetControlEventTarget(id control)
+{
+	return [control isKindOfClass:[NSView class]] ? carbon_target(control) : NULL;
+}
+
+// ---- window properties ----
+static NSMutableDictionary *properties(id owner)
+{
+	static char key;
+	NSMutableDictionary *values = objc_getAssociatedObject(owner, &key);
+	if (!values) {
+		values = [NSMutableDictionary dictionary];
+		objc_setAssociatedObject(owner, &key, values, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+	return values;
+}
+static NSNumber *property_id(uint32_t creator, uint32_t tag) { return @(((uint64_t)creator << 32) | tag); }
+static OSStatus w_SetWindowProperty(void *handle, uint32_t creator, uint32_t tag, uint32_t size, const void *data)
+{
+	NSWindow *window = cocoa_window(handle);
+	if (!window) return paramErr;
+	if (size && !data) return paramErr;
+	properties(window)[property_id(creator, tag)] = [NSData dataWithBytes:data length:size];
+	return noErr;
+}
+static OSStatus w_GetWindowProperty(void *handle, uint32_t creator, uint32_t tag, uint32_t capacity,
+				    uint32_t *size, void *data)
+{
+	NSWindow *window = cocoa_window(handle);
+	if (!window) return paramErr;
+	NSData *value = properties(window)[property_id(creator, tag)];
+	if (!value) return errWindowPropertyNotFound;
+	if (size) *size = (uint32_t)value.length;
+	if (!capacity) return data && value.length ? paramErr : noErr;
+	if (!data) return paramErr;
+	size_t count = capacity < value.length ? capacity : value.length;
+	if (count) memcpy(data, value.bytes, count);
+	return noErr;
+}
+static OSStatus w_GetWindowPropertySize(void *handle, uint32_t creator, uint32_t tag, uint32_t *size)
+{
+	if (!size) return paramErr;
+	return w_GetWindowProperty(handle, creator, tag, 0, size, NULL);
+}
+static OSStatus w_RemoveWindowProperty(void *handle, uint32_t creator, uint32_t tag)
+{
+	NSWindow *window = cocoa_window(handle);
+	if (!window) return paramErr;
+	[properties(window) removeObjectForKey:property_id(creator, tag)];
+	return noErr;
+}
+
+static struct hfn carbon_windows_fns[] = {
+	G("_HIWindowCreate", w_HIWindowCreate, "i:uppurO"), G("_CreateNewWindow", w_CreateNewWindow, "i:uupO"),
+	G("_DisposeWindow", w_DisposeWindow, "v:o"),
+	G("_ShowWindow", w_ShowWindow, "v:o"), G("_HideWindow", w_HideWindow, "v:o"), G("_SelectWindow", w_SelectWindow, "v:o"),
+	G("_IsWindowVisible", w_IsWindowVisible, "b:o"), G("_IsWindowActive", w_IsWindowActive, "b:o"),
+	G("_IsWindowCollapsed", w_IsWindowCollapsed, "b:o"), G("_IsWindowCollapsable", w_IsWindowCollapsable, "b:o"),
+	G("_SetWindowAlpha", w_SetWindowAlpha, "i:of"), G("_SetWindowTitleWithCFString", w_SetWindowTitleWithCFString, "i:oo"),
+	G("_HIWindowGetBounds", w_HIWindowGetBounds, "i:ouur"), G("_HIWindowSetBounds", w_HIWindowSetBounds, "i:ouur"),
+	G("_MoveWindow", w_MoveWindow, "v:oiiB"), G("_MoveWindowStructure", w_MoveWindowStructure, "i:oii"),
+	G("_RepositionWindow", w_RepositionWindow, "i:oou"),
+	G("_SetWindowResizeLimits", w_SetWindowResizeLimits, "i:opp"), G("_GetWindowResizeLimits", w_GetWindowResizeLimits, "i:opp"),
+	G("_HIWindowTestAttribute", w_HIWindowTestAttribute, "b:oi"),
+	G("_HIWindowChangeAttributes", w_HIWindowChangeAttributes, "i:opp"),
+	G("_HIWindowChangeAvailability", w_HIWindowChangeAvailability, "i:ouu"),
+	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupr"),
+	G("_HIWindowFindAtLocation", w_HIWindowFindAtLocation, "i:puouOpp"),
+	G("_HIWindowFlush", w_HIWindowFlush, "i:o"), G("_HIViewGetRoot", w_HIViewGetRoot, "o:o"),
+	G("_HIViewSetSubviewsNeedDisplayInShape", w_HIViewSetSubviewsNeedDisplayInShape, "i:oo"),
+	G("_DisableScreenUpdates", w_DisableScreenUpdates, "i:"), G("_EnableScreenUpdates", w_EnableScreenUpdates, "i:"),
+	G("_GetWindowClass", w_GetWindowClass, "i:op"), G("_ActiveNonFloatingWindow", w_ActiveNonFloatingWindow, "o:"),
+	G("_GetNextWindow", w_GetNextWindow, "o:o"), G("_GetFrontWindowOfClass", w_GetFrontWindowOfClass, "o:uB"),
+	G("_SetThemeWindowBackground", w_SetThemeWindowBackground, "i:oiB"),
+	G("_GetWindowEventTarget", w_GetWindowEventTarget, "o:o"), G("_GetControlEventTarget", w_GetControlEventTarget, "o:o"),
+	G("_SetWindowProperty", w_SetWindowProperty, "i:ouuup"), G("_GetWindowProperty", w_GetWindowProperty, "i:ouuupp"),
+	G("_GetWindowPropertySize", w_GetWindowPropertySize, "i:ouup"), G("_RemoveWindowProperty", w_RemoveWindowProperty, "i:ouu"),
+};
+
+void thunks_carbon_windows_init(void)
+{
+	REGISTER(carbon_windows_fns);
+	SEL sel = sel_registerName("initWithWindowRef:");
+	Method m = class_getInstanceMethod([NSWindow class], sel);
+	if (m) original_init_with_window_ref = method_setImplementation(m, (IMP)init_with_window_ref);
+	else class_addMethod([NSWindow class], sel, (IMP)init_with_window_ref, "@@:^v");
+}

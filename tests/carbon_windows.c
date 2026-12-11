@@ -1,0 +1,66 @@
+// Carbon windows made as Cocoa windows: HIWindowCreate and CreateNewWindow,
+// bounds in global coordinates (top left origin), attributes, title,
+// properties, visibility, and -[NSWindow initWithWindowRef:] handing back
+// the same window.
+typedef struct { float x, y, w, h; } HIRect;
+typedef void *WindowRef;
+extern int HIWindowCreate(unsigned cls, const int *attributes, const void *def, unsigned space, const HIRect *, WindowRef *);
+extern int CreateNewWindow(unsigned cls, unsigned attributes, const short *rect, WindowRef *);
+extern int HIWindowGetBounds(WindowRef, unsigned region, unsigned space, HIRect *);
+extern int HIWindowSetBounds(WindowRef, unsigned region, unsigned space, const HIRect *);
+extern unsigned char HIWindowTestAttribute(WindowRef, int bit);
+extern int SetWindowTitleWithCFString(WindowRef, const void *);
+extern int SetWindowProperty(WindowRef, unsigned creator, unsigned tag, unsigned size, const void *);
+extern int GetWindowProperty(WindowRef, unsigned creator, unsigned tag, unsigned capacity, unsigned *size, void *);
+extern int GetWindowPropertySize(WindowRef, unsigned creator, unsigned tag, unsigned *size);
+extern int RemoveWindowProperty(WindowRef, unsigned creator, unsigned tag);
+extern int GetWindowClass(WindowRef, unsigned *);
+extern void ShowWindow(WindowRef), HideWindow(WindowRef), DisposeWindow(WindowRef);
+extern unsigned char IsWindowVisible(WindowRef);
+extern void *NSClassFromString(const void *), *sel_registerName(const char *);
+extern void *objc_msgSend(void *, void *, ...);
+extern const void *CFStringCreateWithCString(const void *, const char *, unsigned);
+
+enum { document_class = 6, plain_class = 2, content_rgn = 33, screen_pixel = 2, close_box_bit = 1 };
+
+int main(void)
+{
+	int bits[] = { close_box_bit, 0 };
+	HIRect b = { 100, 120, 320, 200 }, got;
+	WindowRef w = 0;
+	if (HIWindowCreate(document_class, bits, 0, screen_pixel, &b, &w) || !w) return 1;
+	if (HIWindowGetBounds(w, content_rgn, screen_pixel, &got)) return 2;
+	if (got.x != 100 || got.y != 120 || got.w != 320 || got.h != 200) return 3;
+	if (!HIWindowTestAttribute(w, close_box_bit) || HIWindowTestAttribute(w, 5)) return 4;
+	unsigned cls = 0;
+	if (GetWindowClass(w, &cls) || cls != document_class) return 5;
+	if (SetWindowTitleWithCFString(w, CFStringCreateWithCString(0, "test", 0x08000100))) return 6;
+
+	int value = 0x1234, out = 0;
+	unsigned size = 0;
+	if (SetWindowProperty(w, 'test', 'prop', 4, &value)) return 7;
+	if (GetWindowPropertySize(w, 'test', 'prop', &size) || size != 4) return 8;
+	if (GetWindowProperty(w, 'test', 'prop', 4, &size, &out) || out != 0x1234) return 9;
+	if (RemoveWindowProperty(w, 'test', 'prop') || !GetWindowProperty(w, 'test', 'prop', 4, &size, &out)) return 10;
+
+	HIRect moved = { 150, 160, 400, 300 };
+	if (HIWindowSetBounds(w, content_rgn, screen_pixel, &moved) || HIWindowGetBounds(w, content_rgn, screen_pixel, &got)) return 11;
+	if (got.x != 150 || got.y != 160 || got.w != 400 || got.h != 300) return 12;
+
+	void *ns = objc_msgSend(objc_msgSend(NSClassFromString(CFStringCreateWithCString(0, "NSWindow", 0x08000100)), sel_registerName("alloc")),
+				sel_registerName("initWithWindowRef:"), w);
+	if (ns != w) return 13;
+
+	ShowWindow(w);
+	if (!IsWindowVisible(w)) return 14;
+	HideWindow(w);
+	if (IsWindowVisible(w)) return 15;
+	DisposeWindow(w);
+
+	short rect[4] = { 50, 60, 250, 360 };	// top, left, bottom, right
+	WindowRef p = 0;
+	if (CreateNewWindow(plain_class, 0, rect, &p) || !p) return 16;
+	if (HIWindowGetBounds(p, content_rgn, screen_pixel, &got) || got.x != 60 || got.y != 50 || got.w != 300 || got.h != 200) return 17;
+	DisposeWindow(p);
+	return 0;
+}
