@@ -1686,7 +1686,17 @@ static void init_zero16(g32 a) { memset(G2H(a), 0, 16); }
 static void t_sel_registerName(uint32_t *args, struct hres *r) { pthread_mutex_lock(&lk); RET(canon_sel(G2H(A(0)), 0)); pthread_mutex_unlock(&lk); }
 static void t_sel_getName(uint32_t *args, struct hres *r) { RET(A(0)); }
 
+// The program's own uncaught-exception handler is kept for
+// NSGetUncaughtExceptionHandler but not installed: mac32's handler below
+// stays, to report where an exception came from. (Crash reporters such as
+// PLCrashReporter set one at start-up.)
+static g32 guest_uncaught;
+static void w_NSSetUncaughtExceptionHandler(g32 handler) { guest_uncaught = handler; }
+static g32 w_NSGetUncaughtExceptionHandler(void) { return guest_uncaught; }
+
 static struct hfn objc_fns[] = {
+	G("_NSSetUncaughtExceptionHandler", w_NSSetUncaughtExceptionHandler, "v:u"),
+	G("_NSGetUncaughtExceptionHandler", w_NSGetUncaughtExceptionHandler, "u:"),
 	R("_NSApplicationMain", t_NSApplicationMain),
 	R("_objc_msgSend", t_msgSend), R("_objc_msgSend_stret", t_msgSend_stret),
 	R("_objc_msgSend_fpret", t_msgSend_fpret), R("_objc_msgSendSuper", t_msgSendSuper),
