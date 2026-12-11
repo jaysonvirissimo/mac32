@@ -17,6 +17,11 @@ extern int RemoveWindowProperty(WindowRef, unsigned creator, unsigned tag);
 extern int GetWindowClass(WindowRef, unsigned *);
 extern void ShowWindow(WindowRef), HideWindow(WindowRef), DisposeWindow(WindowRef);
 extern unsigned char IsWindowVisible(WindowRef);
+extern int SetWindowContentColor(WindowRef, const unsigned short *rgb);
+extern void SetPortWindowPort(WindowRef);
+extern int ChangeWindowAttributes(WindowRef, unsigned set, unsigned clear), GetWindowAttributes(WindowRef, unsigned *);
+extern void *HIViewGetRoot(WindowRef), *HIViewGetWindow(void *);
+extern int HIViewGetBounds(void *, HIRect *), HIViewGetFrame(void *, HIRect *), HIViewSetNeedsDisplay(void *, unsigned char);
 extern void *NSClassFromString(const void *), *sel_registerName(const char *);
 extern void *objc_msgSend(void *, void *, ...);
 extern const void *CFStringCreateWithCString(const void *, const char *, unsigned);
@@ -52,7 +57,19 @@ int main(void)
 				sel_registerName("initWithWindowRef:"), w);
 	if (ns != w) return 13;
 
-	ShowWindow(w);
+static const unsigned short black[3] = { 0, 0, 0 };
+if (SetWindowContentColor(w, black)) return 18;
+SetPortWindowPort(w);
+unsigned attributes = 0;
+if (ChangeWindowAttributes(w, 1u << 4, 0) || GetWindowAttributes(w, &attributes)) return 19;	// resizable
+if (!(attributes & (1u << 4)) || !(attributes & 1u)) return 20;					// and the close box
+if (ChangeWindowAttributes(w, 0, 1u << 4) || GetWindowAttributes(w, &attributes) || (attributes & (1u << 4))) return 21;
+void *root = HIViewGetRoot(w);
+if (!root || HIViewGetWindow(root) != w || HIViewSetNeedsDisplay(root, 1)) return 22;
+if (HIViewGetBounds(root, &got) || got.w != 400 || got.h != 300) return 23;
+if (HIViewGetFrame(root, &got) || got.x != 0 || got.y < 0 || got.w != 400 || got.h != 300) return 24;
+
+ShowWindow(w);
 	if (!IsWindowVisible(w)) return 14;
 	HideWindow(w);
 	if (IsWindowVisible(w)) return 15;

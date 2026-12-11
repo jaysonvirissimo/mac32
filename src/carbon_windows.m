@@ -206,18 +206,8 @@ static OSStatus w_GetWindowResizeLimits(void *handle, float *min, float *max)
 	return noErr;
 }
 
-static int w_HIWindowTestAttribute(void *handle, int bit)
+static void change_attributes(NSWindow *w, uint32_t on, uint32_t off)
 {
-	NSWindow *w = cocoa_window(handle);
-	return w && bit > 0 && bit <= 32 && (attributes_of(w) & (1u << (bit - 1)));
-}
-static OSStatus w_HIWindowChangeAttributes(void *handle, const int32_t *set, const int32_t *clear)
-{
-	NSWindow *w = cocoa_window(handle);
-	if (!w) return paramErr;
-	uint32_t on = 0, off = 0;
-	for (const int32_t *b = set; b && *b; b++) if (*b > 0 && *b <= 32) on |= 1u << (*b - 1);
-	for (const int32_t *b = clear; b && *b; b++) if (*b > 0 && *b <= 32) off |= 1u << (*b - 1);
 	on_main(^{
 		NSWindowStyleMask style = w.styleMask;
 		if (on & kWindowResizableAttribute) style |= NSWindowStyleMaskResizable;
@@ -230,6 +220,43 @@ static OSStatus w_HIWindowChangeAttributes(void *handle, const int32_t *set, con
 		if ((off & kWindowNoTitleBarAttribute) && style == NSWindowStyleMaskBorderless) style = NSWindowStyleMaskTitled;
 		w.styleMask = style;
 	});
+}
+static OSStatus w_ChangeWindowAttributes(void *handle, uint32_t on, uint32_t off)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	change_attributes(w, on, off);
+	return noErr;
+}
+static OSStatus w_GetWindowAttributes(void *handle, uint32_t *out)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w || !out) return paramErr;
+	*out = attributes_of(w);
+	return noErr;
+}
+// RGBColor: three 16-bit components
+static OSStatus w_SetWindowContentColor(void *handle, const uint16_t *rgb)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w || !rgb) return paramErr;
+	NSColor *color = [NSColor colorWithSRGBRed:rgb[0] / 65535.0 green:rgb[1] / 65535.0 blue:rgb[2] / 65535.0 alpha:1];
+	on_main(^{ w.backgroundColor = color; });
+	return noErr;
+}
+static int w_HIWindowTestAttribute(void *handle, int bit)
+{
+	NSWindow *w = cocoa_window(handle);
+	return w && bit > 0 && bit <= 32 && (attributes_of(w) & (1u << (bit - 1)));
+}
+static OSStatus w_HIWindowChangeAttributes(void *handle, const int32_t *set, const int32_t *clear)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w) return paramErr;
+	uint32_t on = 0, off = 0;
+	for (const int32_t *b = set; b && *b; b++) if (*b > 0 && *b <= 32) on |= 1u << (*b - 1);
+	for (const int32_t *b = clear; b && *b; b++) if (*b > 0 && *b <= 32) off |= 1u << (*b - 1);
+	change_attributes(w, on, off);
 	return noErr;
 }
 static OSStatus w_HIWindowChangeAvailability(void *handle, uint32_t set, uint32_t clear)
@@ -273,6 +300,36 @@ static OSStatus w_HIWindowFlush(void *handle)
 	return noErr;
 }
 static NSView *w_HIViewGetRoot(void *handle) { return cocoa_window(handle).contentView; }
+static NSView *view_of(id handle) { return [handle isKindOfClass:[NSView class]] ? handle : nil; }
+static OSStatus w_HIViewSetNeedsDisplay(id handle, int yes)
+{
+	NSView *v = view_of(handle);
+	if (!v) return paramErr;
+	on_main(^{ v.needsDisplay = yes != 0; });
+	return noErr;
+}
+static OSStatus w_HIViewSetNeedsDisplayInRegion(id handle, void *region, int yes) { return w_HIViewSetNeedsDisplay(handle, yes); }
+static NSWindow *w_HIViewGetWindow(id handle) { return view_of(handle).window; }
+static NSView *w_HIViewGetSuperview(id handle) { return view_of(handle).superview; }
+// HIView coordinates have y down: flipped against the superview
+static OSStatus w_HIViewGetBounds(id handle, CGRect *out)
+{
+	NSView *v = view_of(handle);
+	if (!v || !out) return paramErr;
+	*out = NSRectToCGRect(v.bounds);
+	return noErr;
+}
+static OSStatus w_HIViewGetFrame(id handle, CGRect *out)
+{
+	NSView *v = view_of(handle);
+	if (!v || !out) return paramErr;
+	NSRect f = v.frame;
+	NSView *up = v.superview;
+	if (up && !up.isFlipped) f.origin.y = up.bounds.size.height - f.origin.y - f.size.height;
+	*out = NSRectToCGRect(f);
+	return noErr;
+}
+static void w_SetPortWindowPort(void *handle) {}	// QuickDraw ports: nothing draws through them
 static OSStatus w_HIViewSetSubviewsNeedDisplayInShape(id view, void *shape)
 {
 	if (![view isKindOfClass:[NSView class]]) return paramErr;
@@ -432,6 +489,11 @@ static struct hfn carbon_windows_fns[] = {
 	G("_SetWindowResizeLimits", w_SetWindowResizeLimits, "i:opp"), G("_GetWindowResizeLimits", w_GetWindowResizeLimits, "i:opp"),
 	G("_HIWindowTestAttribute", w_HIWindowTestAttribute, "b:oi"),
 	G("_HIWindowChangeAttributes", w_HIWindowChangeAttributes, "i:opp"),
+	G("_ChangeWindowAttributes", w_ChangeWindowAttributes, "i:ouu"), G("_GetWindowAttributes", w_GetWindowAttributes, "i:op"),
+	G("_SetWindowContentColor", w_SetWindowContentColor, "i:op"), G("_SetPortWindowPort", w_SetPortWindowPort, "v:o"),
+	G("_HIViewSetNeedsDisplay", w_HIViewSetNeedsDisplay, "i:oB"), G("_HIViewSetNeedsDisplayInRegion", w_HIViewSetNeedsDisplayInRegion, "i:opB"),
+	G("_HIViewGetWindow", w_HIViewGetWindow, "o:o"), G("_HIViewGetSuperview", w_HIViewGetSuperview, "o:o"),
+	G("_HIViewGetBounds", w_HIViewGetBounds, "i:or"), G("_HIViewGetFrame", w_HIViewGetFrame, "i:or"),
 	G("_HIWindowChangeAvailability", w_HIWindowChangeAvailability, "i:ouu"),
 	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupr"),
 	G("_HIWindowFindAtLocation", w_HIWindowFindAtLocation, "i:puouOpp"),
