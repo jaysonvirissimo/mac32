@@ -239,6 +239,89 @@ static void t_CFStringFind(uint32_t *args, struct hres *r)
 	CFRange rg = CFStringFind(hobj_unwrap(A(0)), hobj_unwrap(A(1)), A(2));
 	r->rax = (uint32_t)rg.location | (uint64_t)(uint32_t)rg.length << 32;
 }
+// ---- CFTree and CFXML ------------------------------------------------------
+// (From the DiRT 3 launcher by PipeKnight.)
+struct tree_applier { g32 function, context; };
+static void call_cf_tree_applier(const void *child, void *opaque)
+{
+	const struct tree_applier *applier = opaque;
+	gcall(applier->function, 2, hobj_wrap((void *)child), applier->context);
+}
+static void t_CFTreeApplyFunctionToChildren(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	struct tree_applier applier = { A(1), A(2) };
+	CFTreeApplyFunctionToChildren(hobj_unwrap(A(0)), call_cf_tree_applier, &applier);
+}
+
+// A node's info is a small struct of object references that the program reads
+// directly: it gets a copy in its own memory, with 4-byte handles, that
+// lives as long as the node's own info does.
+struct xml_element32 { g32 attributes, order; uint8_t empty, padding[3]; };
+
+static void t_CFXMLNodeGetInfoPtr(uint32_t *args, struct hres *r)
+{
+	CFXMLNodeRef node = hobj_unwrap(A(0));
+	const void *info = CFXMLNodeGetInfoPtr(node);
+	g32 result = 0;
+	if (info) switch (CFXMLNodeGetTypeCode(node)) {
+	case kCFXMLNodeTypeElement: {
+		const CFXMLElementInfo *host = info;
+		g32 attributes = hobj_wrap((void *)host->attributes);
+		result = hobj_wrap_block((void *)info, sizeof(struct xml_element32), attributes);
+		*(struct xml_element32 *)G2H(result) = (struct xml_element32){
+			attributes, hobj_wrap((void *)host->attributeOrder), host->isEmpty, {0}
+		};
+		break;
+	}
+	case kCFXMLNodeTypeDocument: {
+		const CFXMLDocumentInfo *host = info;
+		result = hobj_wrap_block((void *)info, sizeof(struct xml_element32), hobj_wrap((void *)host->sourceURL));
+		((uint32_t *)G2H(result))[1] = host->encoding;
+		break;
+	}
+	case kCFXMLNodeTypeProcessingInstruction: {
+		const CFXMLProcessingInstructionInfo *host = info;
+		result = hobj_wrap_block((void *)info, sizeof(struct xml_element32), hobj_wrap((void *)host->dataString));
+		break;
+	}
+	default:
+		break;
+	}
+	RET(result);
+}
+
+static void t_CFXMLNodeCreate(uint32_t *args, struct hres *r)
+{
+	// allocator, type, dataString, *info, version
+	const uint32_t *guest = A(3) ? G2H(A(3)) : NULL;
+	CFXMLElementInfo element;
+	CFXMLDocumentInfo document;
+	CFXMLProcessingInstructionInfo instruction;
+	const void *info = NULL;
+	if (guest) switch (A(1)) {
+	case kCFXMLNodeTypeElement: {
+		const struct xml_element32 *fields = (const void *)guest;
+		element = (CFXMLElementInfo){ hobj_unwrap(fields->attributes), hobj_unwrap(fields->order), fields->empty, {0} };
+		info = &element;
+		break;
+	}
+	case kCFXMLNodeTypeDocument:
+		document = (CFXMLDocumentInfo){ hobj_unwrap(guest[0]), guest[1] };
+		info = &document;
+		break;
+	case kCFXMLNodeTypeProcessingInstruction:
+		instruction = (CFXMLProcessingInstructionInfo){ hobj_unwrap(guest[0]) };
+		info = &instruction;
+		break;
+	default:
+		RET(0);
+		return;
+	}
+	RET(hobj_wrap((void *)CFXMLNodeCreate(hobj_unwrap(A(0)), A(1),
+		hobj_unwrap(A(2)), info, (int32_t)A(4))));
+}
+
 // the found range goes out through a pointer to two 4-byte words
 // (from the DiRT 3 launcher by PipeKnight)
 static void t_CFStringFindWithOptions(uint32_t *args, struct hres *r)
@@ -397,6 +480,8 @@ static struct hfn apple[] = {
 	G("_CFCharacterSetIsCharacterMember", w_CFCharacterSetIsCharacterMember, "i:ou"),
 	G("_CFCharacterSetIsLongCharacterMember", w_CFCharacterSetIsLongCharacterMember, "i:ou"),
 	G("_CFDataCreate", w_CFDataCreate, "o:opi"),
+	R("_CFTreeApplyFunctionToChildren", t_CFTreeApplyFunctionToChildren),
+	R("_CFXMLNodeGetInfoPtr", t_CFXMLNodeGetInfoPtr), R("_CFXMLNodeCreate", t_CFXMLNodeCreate),
 	R("_CFStringFindWithOptions", t_CFStringFindWithOptions),
 	R("_CFStringFind", t_CFStringFind), R("_CFStringGetBytes", t_CFStringGetBytes),
 	G("_CFStringCreateWithBytes", w_CFStringCreateWithBytes, "o:opiuu"),
