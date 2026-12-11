@@ -394,6 +394,60 @@ static OSStatus w_SetThemeWindowBackground(void *handle, int32_t brush, int upda
 	return status;
 }
 
+static void w_BringToFront(void *handle) { NSWindow *w = cocoa_window(handle); on_main(^{ [w orderFront:nil]; }); }
+static void w_SendBehind(void *handle, void *behind)
+{
+	NSWindow *w = cocoa_window(handle), *other = cocoa_window(behind);
+	on_main(^{
+		if (other) [w orderWindow:NSWindowBelow relativeTo:other.windowNumber];
+		else [w orderBack:nil];
+	});
+}
+
+// ---- window groups: a level that their windows share ----
+@interface Mac32WindowGroup : NSObject
+@property int level;
+@property (retain) NSHashTable *windows;
+@end
+@implementation Mac32WindowGroup
+@end
+static const void *group_key = &group_key;
+static OSStatus w_CreateWindowGroup(uint32_t attributes, void **out)
+{
+	if (!out) return paramErr;
+	Mac32WindowGroup *g = [Mac32WindowGroup new];
+	g.level = kCGNormalWindowLevel;
+	g.windows = [NSHashTable weakObjectsHashTable];
+	*out = g;
+	return noErr;
+}
+static OSStatus w_SetWindowGroup(void *handle, id group)
+{
+	NSWindow *w = cocoa_window(handle);
+	if (!w || ![group isKindOfClass:[Mac32WindowGroup class]]) return paramErr;
+	Mac32WindowGroup *g = group, *old = objc_getAssociatedObject(w, group_key);
+	[old.windows removeObject:w];
+	[g.windows addObject:w];
+	objc_setAssociatedObject(w, group_key, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	int level = g.level;
+	on_main(^{ w.level = level; });
+	return noErr;
+}
+static OSStatus w_SetWindowGroupLevel(id group, int level)
+{
+	if (![group isKindOfClass:[Mac32WindowGroup class]]) return paramErr;
+	Mac32WindowGroup *g = group;
+	g.level = level;
+	NSArray *windows = g.windows.allObjects;
+	on_main(^{ for (NSWindow *w in windows) w.level = level; });
+	return noErr;
+}
+static id w_GetWindowGroup(void *handle) { return objc_getAssociatedObject(cocoa_window(handle), group_key); }
+
+// app-modal state: Cocoa's modal sessions need a run loop the program does not run
+static OSStatus w_BeginAppModalStateForWindow(void *handle) { return cocoa_window(handle) ? noErr : paramErr; }
+static OSStatus w_EndAppModalStateForWindow(void *handle) { return cocoa_window(handle) ? noErr : paramErr; }
+
 // ---- event targets: HIObjects that stand for a window or view ----
 static OSStatus target_lifecycle(EventHandlerCallRef call, EventRef event, void *context)
 {
@@ -494,6 +548,11 @@ static struct hfn carbon_windows_fns[] = {
 	G("_HIViewSetNeedsDisplay", w_HIViewSetNeedsDisplay, "i:oB"), G("_HIViewSetNeedsDisplayInRegion", w_HIViewSetNeedsDisplayInRegion, "i:opB"),
 	G("_HIViewGetWindow", w_HIViewGetWindow, "o:o"), G("_HIViewGetSuperview", w_HIViewGetSuperview, "o:o"),
 	G("_HIViewGetBounds", w_HIViewGetBounds, "i:or"), G("_HIViewGetFrame", w_HIViewGetFrame, "i:or"),
+	G("_BringToFront", w_BringToFront, "v:o"), G("_SendBehind", w_SendBehind, "v:oo"),
+	G("_CreateWindowGroup", w_CreateWindowGroup, "i:uO"), G("_SetWindowGroup", w_SetWindowGroup, "i:oo"),
+	G("_SetWindowGroupLevel", w_SetWindowGroupLevel, "i:oi"), G("_GetWindowGroup", w_GetWindowGroup, "o:o"),
+	G("_BeginAppModalStateForWindow", w_BeginAppModalStateForWindow, "i:o"),
+	G("_EndAppModalStateForWindow", w_EndAppModalStateForWindow, "i:o"),
 	G("_HIWindowChangeAvailability", w_HIWindowChangeAvailability, "i:ouu"),
 	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupr"),
 	G("_HIWindowFindAtLocation", w_HIWindowFindAtLocation, "i:puouOpp"),

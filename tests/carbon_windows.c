@@ -21,6 +21,11 @@ extern int SetWindowContentColor(WindowRef, const unsigned short *rgb);
 extern void SetPortWindowPort(WindowRef);
 extern int ChangeWindowAttributes(WindowRef, unsigned set, unsigned clear), GetWindowAttributes(WindowRef, unsigned *);
 extern void *HIViewGetRoot(WindowRef), *HIViewGetWindow(void *);
+extern void BringToFront(WindowRef), SendBehind(WindowRef, WindowRef);
+extern int CreateWindowGroup(unsigned, void **), SetWindowGroup(WindowRef, void *), SetWindowGroupLevel(void *, int);
+extern void *GetWindowGroup(WindowRef);
+extern int CGWindowLevelForKey(int);
+extern long objc_msgSend_level(void *, void *) __asm__("_objc_msgSend");
 extern int HIViewGetBounds(void *, HIRect *), HIViewGetFrame(void *, HIRect *), HIViewSetNeedsDisplay(void *, unsigned char);
 extern void *NSClassFromString(const void *), *sel_registerName(const char *);
 extern void *objc_msgSend(void *, void *, ...);
@@ -71,6 +76,13 @@ if (HIViewGetFrame(root, &got) || got.x != 0 || got.y < 0 || got.w != 400 || got
 
 ShowWindow(w);
 	if (!IsWindowVisible(w)) return 14;
+BringToFront(w);
+SendBehind(w, 0);
+void *group = 0;
+if (CreateWindowGroup(0, &group) || !group || SetWindowGroup(w, group) || GetWindowGroup(w) != group) return 25;
+int shielding = CGWindowLevelForKey(19);	// kCGShieldingWindowLevelKey
+if (SetWindowGroupLevel(group, shielding)) return 26;
+if (objc_msgSend_level(w, sel_registerName("level")) != shielding) return 27;
 	HideWindow(w);
 	if (IsWindowVisible(w)) return 15;
 	DisposeWindow(w);
