@@ -27,6 +27,7 @@ extern int CreateWindowGroup(unsigned, void **), SetWindowGroup(WindowRef, void 
 extern void *GetWindowGroup(WindowRef);
 extern int HIGetMousePosition(unsigned space, void *object, float *point);
 extern int HICocoaViewCreate(void *nsview, unsigned options, void **view);
+extern void *HICocoaViewGetView(void *);
 extern int HIViewSetFrame(void *, const HIRect *), HIViewAddSubview(void *parent, void *child);
 extern int HIViewSetID(void *, unsigned signature, int id), HIViewFindByID(void *start, unsigned signature, int id, void **);
 #pragma pack(push, 2)
@@ -108,7 +109,7 @@ int main(void)
 	void *content = HIViewGetRoot(w), *nsview = objc_msgSend(objc_msgSend(NSClassFromString(CFStringCreateWithCString(0, "NSView", 0x08000100)), sel_registerName("alloc")), sel_registerName("init"));
 	void *view = 0, *hit = 0;
 	static const HIRect inner = { 10, 20, 100, 50 };
-	if (HICocoaViewCreate(nsview, 0, &view) || view != nsview || HIViewSetFrame(view, &inner)) return 31;
+	if (HICocoaViewCreate(nsview, 0, &view) || HICocoaViewGetView(view) != nsview || HIViewSetFrame(view, &inner)) return 31;
 	HILayoutInfo layout;
 	if (HIViewGetLayoutInfo(view, &layout)) return 32;
 	layout.side[0].kind = layout.side[1].kind = 1;	// top, left

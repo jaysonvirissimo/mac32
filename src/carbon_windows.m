@@ -345,6 +345,8 @@ static OSStatus w_HICocoaViewCreate(id view, uint32_t options, void **out)
 	*out = view;
 	return noErr;
 }
+static NSView *w_HICocoaViewGetView(id handle) { return view_of(handle); }	// the same view
+static OSStatus w_HICocoaViewSetView(id handle, id view) { return view_of(handle) && view == handle ? noErr : paramErr; }
 // a frame set before the view has a superview is in Carbon coordinates (y
 // down from the parent's top) and is turned around when the view is added
 static NSRect to_parent(NSView *parent, CGRect r)
@@ -714,7 +716,8 @@ static struct hfn carbon_windows_fns[] = {
 	G("_BeginAppModalStateForWindow", w_BeginAppModalStateForWindow, "i:o"),
 	G("_EndAppModalStateForWindow", w_EndAppModalStateForWindow, "i:o"),
 	G("_HIGetMousePosition", w_HIGetMousePosition, "i:uop"),
-	G("_HICocoaViewCreate", w_HICocoaViewCreate, "i:ouO"), G("_HIViewSetFrame", w_HIViewSetFrame, "i:op"),
+	G("_HICocoaViewCreate", w_HICocoaViewCreate, "i:ouO"),
+	G("_HICocoaViewGetView", w_HICocoaViewGetView, "o:o"), G("_HICocoaViewSetView", w_HICocoaViewSetView, "i:oo"), G("_HIViewSetFrame", w_HIViewSetFrame, "i:op"),
 	G("_HIViewAddSubview", w_HIViewAddSubview, "i:oo"), G("_HIViewRemoveFromSuperview", w_HIViewRemoveFromSuperview, "i:o"),
 	G("_HIViewSetID", w_HIViewSetID, "i:oui"), G("_HIViewFindByID", w_HIViewFindByID, "i:ouiO"),
 	G("_HIViewGetLayoutInfo", w_HIViewGetLayoutInfo, "i:op"), G("_HIViewSetLayoutInfo", w_HIViewSetLayoutInfo, "i:op"),
