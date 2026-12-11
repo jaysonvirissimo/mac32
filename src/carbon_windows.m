@@ -274,7 +274,9 @@ static OSStatus w_HIWindowGetGreatestAreaDisplay(void *handle, uint32_t region, 
 	if (bounds) *bounds = CGDisplayBounds(id);
 	return noErr;
 }
-static OSStatus w_HIWindowFindAtLocation(const float *point, uint32_t space, void *start, uint32_t options,
+// start may be kFirstWindowOfClass, (WindowRef)-1: taken as a number, and the
+// search always starts at the front
+static OSStatus w_HIWindowFindAtLocation(const float *point, uint32_t space, uint32_t start, uint32_t options,
 					 void **out, int16_t *part, float *local)
 {
 	if (!point) return paramErr;
@@ -593,7 +595,7 @@ static struct hfn carbon_windows_fns[] = {
 	G("_HIGetMousePosition", w_HIGetMousePosition, "i:uop"),
 	G("_HIWindowChangeAvailability", w_HIWindowChangeAvailability, "i:ouu"),
 	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupr"),
-	G("_HIWindowFindAtLocation", w_HIWindowFindAtLocation, "i:puouOpp"),
+	G("_HIWindowFindAtLocation", w_HIWindowFindAtLocation, "i:puuuOpp"),
 	G("_HIWindowFlush", w_HIWindowFlush, "i:o"), G("_HIViewGetRoot", w_HIViewGetRoot, "o:o"),
 	G("_HIViewSetSubviewsNeedDisplayInShape", w_HIViewSetSubviewsNeedDisplayInShape, "i:oo"),
 	G("_DisableScreenUpdates", w_DisableScreenUpdates, "i:"), G("_EnableScreenUpdates", w_EnableScreenUpdates, "i:"),

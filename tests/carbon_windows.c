@@ -24,6 +24,9 @@ extern void *HIViewGetRoot(WindowRef), *HIViewGetWindow(void *);
 extern void BringToFront(WindowRef), SendBehind(WindowRef, WindowRef);
 extern int CreateWindowGroup(unsigned, void **), SetWindowGroup(WindowRef, void *), SetWindowGroupLevel(void *, int);
 extern void *GetWindowGroup(WindowRef);
+extern int HIGetMousePosition(unsigned space, void *object, float *point);
+extern int HIWindowFindAtLocation(const float *point, unsigned space, WindowRef start, unsigned options,
+				  WindowRef *, short *part, float *local);
 extern int CGWindowLevelForKey(int);
 extern long objc_msgSend_level(void *, void *) __asm__("_objc_msgSend");
 extern int HIViewGetBounds(void *, HIRect *), HIViewGetFrame(void *, HIRect *), HIViewSetNeedsDisplay(void *, unsigned char);
@@ -62,27 +65,36 @@ int main(void)
 				sel_registerName("initWithWindowRef:"), w);
 	if (ns != w) return 13;
 
-static const unsigned short black[3] = { 0, 0, 0 };
-if (SetWindowContentColor(w, black)) return 18;
-SetPortWindowPort(w);
-unsigned attributes = 0;
-if (ChangeWindowAttributes(w, 1u << 4, 0) || GetWindowAttributes(w, &attributes)) return 19;	// resizable
-if (!(attributes & (1u << 4)) || !(attributes & 1u)) return 20;					// and the close box
-if (ChangeWindowAttributes(w, 0, 1u << 4) || GetWindowAttributes(w, &attributes) || (attributes & (1u << 4))) return 21;
-void *root = HIViewGetRoot(w);
-if (!root || HIViewGetWindow(root) != w || HIViewSetNeedsDisplay(root, 1)) return 22;
-if (HIViewGetBounds(root, &got) || got.w != 400 || got.h != 300) return 23;
-if (HIViewGetFrame(root, &got) || got.x != 0 || got.y < 0 || got.w != 400 || got.h != 300) return 24;
+	static const unsigned short black[3] = { 0, 0, 0 };
+	if (SetWindowContentColor(w, black)) return 18;
+	SetPortWindowPort(w);
+	unsigned attributes = 0;
+	if (ChangeWindowAttributes(w, 1u << 4, 0) || GetWindowAttributes(w, &attributes)) return 19;	// resizable
+	if (!(attributes & (1u << 4)) || !(attributes & 1u)) return 20;					// and the close box
+	if (ChangeWindowAttributes(w, 0, 1u << 4) || GetWindowAttributes(w, &attributes) || (attributes & (1u << 4))) return 21;
+	void *root = HIViewGetRoot(w);
+	if (!root || HIViewGetWindow(root) != w || HIViewSetNeedsDisplay(root, 1)) return 22;
+	if (HIViewGetBounds(root, &got) || got.w != 400 || got.h != 300) return 23;
+	if (HIViewGetFrame(root, &got) || got.x != 0 || got.y < 0 || got.w != 400 || got.h != 300) return 24;
 
-ShowWindow(w);
+	ShowWindow(w);
 	if (!IsWindowVisible(w)) return 14;
-BringToFront(w);
-SendBehind(w, 0);
-void *group = 0;
-if (CreateWindowGroup(0, &group) || !group || SetWindowGroup(w, group) || GetWindowGroup(w) != group) return 25;
-int shielding = CGWindowLevelForKey(19);	// kCGShieldingWindowLevelKey
-if (SetWindowGroupLevel(group, shielding)) return 26;
-if (objc_msgSend_level(w, sel_registerName("level")) != shielding) return 27;
+	// the mouse is somewhere: screen and window positions differ by the window origin
+	float screen[2], local[2];
+	if (HIGetMousePosition(screen_pixel, 0, screen) || HIGetMousePosition(3, w, local)) return 28;
+	HIRect frame;
+	if (HIWindowGetBounds(w, 32, screen_pixel, &frame)) return 29;	// structure
+	float dx = screen[0] - frame.x - local[0], dy = screen[1] - frame.y - local[1];
+	if (dx < -1 || dx > 1 || dy < -1 || dy > 1) return 30;
+	WindowRef found = (WindowRef)1;
+	HIWindowFindAtLocation(screen, screen_pixel, (WindowRef)-1, 0, &found, 0, 0);	// from kFirstWindowOfClass
+	BringToFront(w);
+	SendBehind(w, 0);
+	void *group = 0;
+	if (CreateWindowGroup(0, &group) || !group || SetWindowGroup(w, group) || GetWindowGroup(w) != group) return 25;
+	int shielding = CGWindowLevelForKey(19);	// kCGShieldingWindowLevelKey
+	if (SetWindowGroupLevel(group, shielding)) return 26;
+	if (objc_msgSend_level(w, sel_registerName("level")) != shielding) return 27;
 	HideWindow(w);
 	if (IsWindowVisible(w)) return 15;
 	DisposeWindow(w);
