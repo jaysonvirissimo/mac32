@@ -183,6 +183,7 @@ static struct hfn carbon[] = {
 	G("_UnregisterEventHotKey", UnregisterEventHotKey, "i:o"),
 	G("_UpgradeScriptInfoToTextEncoding", UpgradeScriptInfoToTextEncoding, "i:iuupp"),
 	G("_UseResFile", UseResFile, "v:i"),
+	G("_X2Fix", X2Fix, "i:d"),
 	G("_rintf", rintf, "f:f"),
 	G("_tanhf", tanhf, "f:f"),
 };

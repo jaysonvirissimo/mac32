@@ -719,6 +719,7 @@ UseResFile
 WebActionNavigationTypeKey
 WebActionOriginalURLKey
 WebElementImageURLKey
+X2Fix
 XML_Parse
 XML_ParserCreate
 XML_SetCharacterDataHandler
