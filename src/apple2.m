@@ -357,6 +357,15 @@ static int w_IOPMAssertionRelease(uint32_t id) { return IOPMAssertionRelease(id)
 static TISInputSourceRef w_TISCopyCurrentKeyboardLayoutInputSource(void) { return TISCopyCurrentKeyboardLayoutInputSource(); }
 static void *w_TISGetInputSourceProperty(TISInputSourceRef s, CFStringRef k) { return TISGetInputSourceProperty(s, k); }
 static void init_uchr(g32 a) { U32(a) = hobj_wrap((void *)kTISPropertyUnicodeKeyLayoutData); }
+static void init_ascii_capable(g32 a) { U32(a) = hobj_wrap((void *)kTISPropertyInputSourceIsASCIICapable); }
+static void init_source_changed(g32 a) { U32(a) = hobj_wrap((void *)kTISNotifySelectedKeyboardInputSourceChanged); }
+static TISInputSourceRef w_TISCopyCurrentKeyboardInputSource(void) { return TISCopyCurrentKeyboardInputSource(); }
+static TISInputSourceRef w_TISCopyCurrentASCIICapableKeyboardInputSource(void) { return TISCopyCurrentASCIICapableKeyboardInputSource(); }
+static TISInputSourceRef w_TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void)
+{
+	return TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+}
+static OSStatus w_TISSelectInputSource(TISInputSourceRef source) { return TISSelectInputSource(source); }
 static void t_UCKeyTranslate(uint32_t *args, struct hres *r)
 {
 	UniCharCount len = 0;
@@ -631,6 +640,13 @@ static struct hfn apple2_fns[] = {
 	G("_TISCopyCurrentKeyboardLayoutInputSource", w_TISCopyCurrentKeyboardLayoutInputSource, "o:"),
 	G("_TISGetInputSourceProperty", w_TISGetInputSourceProperty, "o:oo"),
 	D("_kTISPropertyUnicodeKeyLayoutData", 4, init_uchr),
+	D("_kTISPropertyInputSourceIsASCIICapable", 4, init_ascii_capable),
+	D("_kTISNotifySelectedKeyboardInputSourceChanged", 4, init_source_changed),
+	G("_TISCopyCurrentKeyboardInputSource", w_TISCopyCurrentKeyboardInputSource, "o:"),
+	G("_TISCopyCurrentASCIICapableKeyboardInputSource", w_TISCopyCurrentASCIICapableKeyboardInputSource, "o:"),
+	G("_TISCopyCurrentASCIICapableKeyboardLayoutInputSource", w_TISCopyCurrentASCIICapableKeyboardLayoutInputSource, "o:"),
+	G("_TISSelectInputSource", w_TISSelectInputSource, "i:o"),
+	G("_GetKeys", GetKeys, "v:p"),	// KeyMap: 16 bytes on both
 	R("_UCKeyTranslate", t_UCKeyTranslate),
 	R("_KLGetCurrentKeyboardLayout", t_KLGetCurrentKeyboardLayout), R("_KLGetKeyboardLayoutProperty", t_KLGetKeyboardLayoutProperty),
 	G("_KBGetLayoutType", w_KBGetLayoutType, "u:i"), G("_LMGetKbdType", w_LMGetKbdType, "u:"),
