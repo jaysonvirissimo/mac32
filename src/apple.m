@@ -186,17 +186,19 @@ static void init_zero(g32 a) { *(uint32_t *)G2H(a) = 0; }
 // ---- more CoreFoundation ----------------------------------------------------------
 // The guest passes &kCFTypeDictionaryKeyCallBacks etc.: our guest copies of
 // those data symbols stand for the host's structs.
-static g32 g_dkey, g_dval, g_arr, g_cskey;
+static g32 g_dkey, g_dval, g_arr, g_cskey, g_set;
 static void init_cskey(g32 a) { g_cskey = a; }
 static void init_dkey(g32 a) { g_dkey = a; }
 static void init_dval(g32 a) { g_dval = a; }
 static void init_arr(g32 a) { g_arr = a; }
+static void init_set(g32 a) { g_set = a; }
 static const void *cb_dict(g32 g)
 {
 	if (!g) return NULL;
 	if (g == g_dkey) return &kCFTypeDictionaryKeyCallBacks;
 	if (g == g_dval) return &kCFTypeDictionaryValueCallBacks;
 	if (g == g_arr) return &kCFTypeArrayCallBacks;
+	if (g == g_set) return &kCFTypeSetCallBacks;
 	if (g == g_cskey) return &kCFCopyStringDictionaryKeyCallBacks;
 	die("CF collection with custom callbacks (%#x) is not supported", g);
 }
@@ -207,6 +209,10 @@ static void init_null(g32 a) { *(uint32_t *)G2H(a) = hobj_wrap((void *)kCFNull);
 static void t_CFDictionaryCreateMutable(uint32_t *args, struct hres *r)
 {
 	RET(hobj_wrap(CFDictionaryCreateMutable(NULL, (int32_t)A(1), cb_dict(A(2)), cb_dict(A(3)))));
+}
+static void t_CFSetCreateMutable(uint32_t *args, struct hres *r)
+{
+	RET(hobj_wrap(CFSetCreateMutable(NULL, (int32_t)A(1), cb_dict(A(2)))));
 }
 static void t_CFArrayCreateMutable(uint32_t *args, struct hres *r)
 {
@@ -239,6 +245,47 @@ static void t_CFStringFind(uint32_t *args, struct hres *r)
 	CFRange rg = CFStringFind(hobj_unwrap(A(0)), hobj_unwrap(A(1)), A(2));
 	r->rax = (uint32_t)rg.location | (uint64_t)(uint32_t)rg.length << 32;
 }
+// ---- CFDictionary and CFSet: contents to the program ------------------------------
+// (CFDictionaryGetKeysAndValues and CFDictionaryApplyFunction from the DiRT 3
+// launcher by PipeKnight.)
+struct dict_outputs { g32 *keys, *values; };
+static void write_dict_entry(const void *key, const void *value, void *opaque)
+{
+	struct dict_outputs *outputs = opaque;
+	if (outputs->keys) *outputs->keys++ = hobj_wrap((void *)key);
+	if (outputs->values) *outputs->values++ = hobj_wrap((void *)value);
+}
+static void t_CFDictionaryGetKeysAndValues(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	struct dict_outputs outputs = { A(1) ? G2H(A(1)) : NULL, A(2) ? G2H(A(2)) : NULL };
+	CFDictionaryApplyFunction(hobj_unwrap(A(0)), write_dict_entry, &outputs);
+}
+
+struct applier { g32 function, context; };
+static void call_dict_applier(const void *key, const void *value, void *opaque)
+{
+	const struct applier *applier = opaque;
+	gcall(applier->function, 3, hobj_wrap((void *)key), hobj_wrap((void *)value), applier->context);
+}
+static void t_CFDictionaryApplyFunction(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	struct applier applier = { A(1), A(2) };
+	CFDictionaryApplyFunction(hobj_unwrap(A(0)), call_dict_applier, &applier);
+}
+static void call_set_applier(const void *value, void *opaque)
+{
+	const struct applier *applier = opaque;
+	gcall(applier->function, 2, hobj_wrap((void *)value), applier->context);
+}
+static void t_CFSetApplyFunction(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	struct applier applier = { A(1), A(2) };
+	CFSetApplyFunction(hobj_unwrap(A(0)), call_set_applier, &applier);
+}
+
 // ---- CFTree and CFXML ------------------------------------------------------
 // (From the DiRT 3 launcher by PipeKnight.)
 struct tree_applier { g32 function, context; };
@@ -466,7 +513,9 @@ static struct hfn apple[] = {
 	R("_CFUserNotificationDisplayAlert", t_CFUserNotificationDisplayAlert),
 	D("_kCFAllocatorDefault", 4, init_zero),
 	D("_kCFTypeDictionaryKeyCallBacks", 32, init_dkey), D("_kCFTypeDictionaryValueCallBacks", 32, init_dval),
-	D("_kCFTypeArrayCallBacks", 32, init_arr), D("_kCFCopyStringDictionaryKeyCallBacks", 32, init_cskey),
+	D("_kCFTypeArrayCallBacks", 32, init_arr), D("_kCFTypeSetCallBacks", 32, init_set),
+	R("_CFSetCreateMutable", t_CFSetCreateMutable),
+	G("_CFSetAddValue", CFSetAddValue, "v:oo"), G("_CFSetContainsValue", CFSetContainsValue, "b:oo"), D("_kCFCopyStringDictionaryKeyCallBacks", 32, init_cskey),
 	D("_kCFBooleanTrue", 4, init_true), D("_kCFBooleanFalse", 4, init_false), D("_kCFNull", 4, init_null),
 	R("_CFDictionaryCreateMutable", t_CFDictionaryCreateMutable), R("_CFArrayCreateMutable", t_CFArrayCreateMutable),
 	R("_CFArrayCreate", t_CFArrayCreate), R("_CFDictionaryCreate", t_CFDictionaryCreate),
@@ -481,6 +530,9 @@ static struct hfn apple[] = {
 	G("_CFCharacterSetIsLongCharacterMember", w_CFCharacterSetIsLongCharacterMember, "i:ou"),
 	G("_CFDataCreate", w_CFDataCreate, "o:opi"),
 	R("_CFTreeApplyFunctionToChildren", t_CFTreeApplyFunctionToChildren),
+	R("_CFDictionaryGetKeysAndValues", t_CFDictionaryGetKeysAndValues),
+	R("_CFDictionaryApplyFunction", t_CFDictionaryApplyFunction), R("_CFSetApplyFunction", t_CFSetApplyFunction),
+	G("_CFDictionaryGetCountOfKey", CFDictionaryGetCountOfKey, "i:oo"),
 	R("_CFXMLNodeGetInfoPtr", t_CFXMLNodeGetInfoPtr), R("_CFXMLNodeCreate", t_CFXMLNodeCreate),
 	R("_CFStringFindWithOptions", t_CFStringFindWithOptions),
 	R("_CFStringFind", t_CFStringFind), R("_CFStringGetBytes", t_CFStringGetBytes),
