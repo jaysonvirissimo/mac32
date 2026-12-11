@@ -524,7 +524,7 @@ static struct hfn apple2_fns[] = {
 	G("_IOHIDManagerCreate", w_IOHIDManagerCreate, "o:pu"),
 	G("_IOHIDManagerSetDeviceMatchingMultiple", w_IOHIDManagerSetDeviceMatchingMultiple, "v:oo"),
 	R("_IOHIDManagerRegisterDeviceMatchingCallback", t_nothing),
-	R("_IOHIDManagerRegisterDeviceRemovalCallback", t_nothing),
+	R("_IOHIDManagerRegisterDeviceRemovalCallback", t_nothing), R("_IOHIDManagerRegisterInputValueCallback", t_nothing),
 	R("_IOHIDManagerScheduleWithRunLoop", t_nothing), R("_IOHIDManagerUnscheduleFromRunLoop", t_nothing),
 	R("_IOHIDManagerOpen", t_zero), R("_IOHIDManagerClose", t_zero), R("_IOHIDManagerCopyDevices", t_zero),
 	R("_IOServiceAddMatchingNotification", t_IOServiceAddMatchingNotification),
