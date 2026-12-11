@@ -337,6 +337,7 @@ void thunks_init(void)
 	thunks_carbon_menus_init();
 	thunks_apple_events_init();
 	thunks_carbon_alerts_init();
+	thunks_opencl_init();
 	thunks_apple2_init();
 	thunks_legacy_init();
 	thunks_cg_init();

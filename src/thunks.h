@@ -44,6 +44,7 @@ void thunks_cf_streams_init(void);
 void thunks_carbon_menus_init(void);
 void thunks_apple_events_init(void);
 void thunks_carbon_alerts_init(void);
+void thunks_opencl_init(void);
 void thunks_apple2_init(void);
 void thunks_legacy_init(void);
 void thunks_cg_init(void);
