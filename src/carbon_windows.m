@@ -79,11 +79,22 @@ static uint32_t attributes_of(NSWindow *window)
 	return attributes;
 }
 
+// A Carbon window without a title bar can still be the active window
+// (SelectWindow activates it). A borderless NSWindow refuses key and main
+// status, so keys had no window to go to and the program was never told that
+// its window was active (Deus Ex: Human Revolution, started in fullscreen).
+@interface Mac32CarbonWindow : NSWindow
+@end
+@implementation Mac32CarbonWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+
 static NSWindow *make_window(WindowClass cls, uint32_t attributes, CGRect content)
 {
 	__block NSWindow *window = nil;
 	on_main(^{
-		window = [[NSWindow alloc] initWithContentRect:from_carbon(content) styleMask:style_for(cls, attributes)
+		window = [[Mac32CarbonWindow alloc] initWithContentRect:from_carbon(content) styleMask:style_for(cls, attributes)
 						      backing:NSBackingStoreBuffered defer:NO];
 		window.releasedWhenClosed = NO;
 		if (cls == kFloatingWindowClass || cls == kUtilityWindowClass) window.level = NSFloatingWindowLevel;
