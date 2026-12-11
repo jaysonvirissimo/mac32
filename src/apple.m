@@ -515,6 +515,25 @@ static void t_CFUUIDGetConstantUUIDWithBytes(uint32_t *args, struct hres *r)
 	RET(hobj_wrap((void *)CFUUIDGetConstantUUIDWithBytes(NULL, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
 							       b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15])));
 }
+// CFGregorianDate: 16 bytes with the same layout on both sides; returned
+// through the hidden pointer (popped by the callee), passed in 4 stack slots.
+_Static_assert(sizeof(CFGregorianDate) == 16, "CFGregorianDate is 16 bytes");
+static void t_CFAbsoluteTimeGetGregorianDate(uint32_t *args, struct hres *r)
+{
+	double t;
+	memcpy(&t, args + 1, 8);
+	CFGregorianDate d = CFAbsoluteTimeGetGregorianDate(t, A(3) ? hobj_unwrap(A(3)) : NULL);
+	memcpy(G2H(A(0)), &d, sizeof d);
+	r->rax = A(0);
+	r->flags |= F_POP4;
+}
+static void t_CFGregorianDateGetAbsoluteTime(uint32_t *args, struct hres *r)
+{
+	CFGregorianDate d;
+	memcpy(&d, args, sizeof d);
+	r->st0 = CFGregorianDateGetAbsoluteTime(d, A(4) ? hobj_unwrap(A(4)) : NULL);
+	r->flags |= F_ST0;
+}
 static void t_CFUUIDGetUUIDBytes(uint32_t *args, struct hres *r)
 {
 	CFUUIDBytes u = CFUUIDGetUUIDBytes(hobj_unwrap(A(1)));
@@ -724,6 +743,7 @@ static struct hfn apple[] = {
 	R("_UCConvertCFAbsoluteTimeToLongDateTime", t_UCConvertCFAbsoluteTimeToLongDateTime),
 	R("_UCConvertLongDateTimeToCFAbsoluteTime", t_UCConvertLongDateTimeToCFAbsoluteTime),
 	R("_UCConvertSecondsToCFAbsoluteTime", t_UCConvertSecondsToCFAbsoluteTime),
+	R("_CFAbsoluteTimeGetGregorianDate", t_CFAbsoluteTimeGetGregorianDate), R("_CFGregorianDateGetAbsoluteTime", t_CFGregorianDateGetAbsoluteTime),
 	G("_GetCurrentEventButtonState", w_GetCurrentEventButtonState, "u:"),
 	G("_GetCurrentKeyModifiers", GetCurrentKeyModifiers, "u:"),
 	G("_SetFrontProcess", w_SetFrontProcess, "i:p"),
