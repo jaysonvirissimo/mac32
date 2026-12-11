@@ -365,6 +365,58 @@ static void t_UCKeyTranslate(uint32_t *args, struct hres *r)
 	U32(A(8)) = (uint32_t)len;
 	RET(rc);
 }
+// Keyboard Layout Services (KL*), 32-bit only: the current layout is its
+// Text Input Source, and its properties come from there. The uchr data is
+// copied once into guest memory, where UCKeyTranslate can read it.
+enum { kl_uchr_data = 1, kl_identifier = 2, kl_localized_name = 4, kl_name = 5, kl_kind = 7, kl_language_code = 9 };
+static TISInputSourceRef kl_layout;
+static g32 kl_layout_handle, kl_uchr;
+static void t_KLGetCurrentKeyboardLayout(uint32_t *args, struct hres *r)
+{
+	if (!A(0)) { RET(paramErr); return; }
+	TISInputSourceRef current = TISCopyCurrentKeyboardLayoutInputSource();
+	if (!current) { RET(paramErr); return; }
+	if (kl_layout && CFEqual(current, kl_layout)) CFRelease(current);
+	else {	// a new layout: kept for the life of the program, as Carbon did
+		kl_layout = current;
+		kl_layout_handle = hobj_wrap((void *)current);
+		kl_uchr = 0;
+	}
+	U32(A(0)) = kl_layout_handle;
+	RET(noErr);
+}
+static void t_KLGetKeyboardLayoutProperty(uint32_t *args, struct hres *r)
+{
+	TISInputSourceRef layout = A(0) ? hobj_unwrap(A(0)) : NULL;
+	if (!layout || !A(2)) { RET(paramErr); return; }
+	g32 value = 0;
+	switch (A(1)) {
+	case kl_uchr_data: {
+		CFDataRef data = TISGetInputSourceProperty(layout, kTISPropertyUnicodeKeyLayoutData);
+		if (!data) { RET(paramErr); return; }
+		if (!kl_uchr || layout != kl_layout) {
+			value = gmalloc((uint32_t)CFDataGetLength(data));
+			memcpy(G2H(value), CFDataGetBytePtr(data), (size_t)CFDataGetLength(data));
+			if (layout == kl_layout) kl_uchr = value;
+		} else value = kl_uchr;
+		break;
+	}
+	case kl_identifier: value = 0; break;		// no KCHR resource ID; 0 is U.S.
+	case kl_kind: value = 2; break;			// kKLuchrKind
+	case kl_localized_name: case kl_name:
+		value = hobj_wrap(TISGetInputSourceProperty(layout, kTISPropertyLocalizedName));
+		break;
+	case kl_language_code: {
+		CFArrayRef languages = TISGetInputSourceProperty(layout, kTISPropertyInputSourceLanguages);
+		if (!languages || !CFArrayGetCount(languages)) { RET(paramErr); return; }
+		value = hobj_wrap((void *)CFArrayGetValueAtIndex(languages, 0));
+		break;
+	}
+	default: RET(paramErr); return;
+	}
+	U32(A(2)) = value;
+	RET(noErr);
+}
 static uint32_t w_KBGetLayoutType(int t) { return KBGetLayoutType((SInt16)t); }
 static uint32_t w_LMGetKbdType(void) { return LMGetKbdType(); }
 
@@ -545,6 +597,7 @@ static struct hfn apple2_fns[] = {
 	G("_TISGetInputSourceProperty", w_TISGetInputSourceProperty, "o:oo"),
 	D("_kTISPropertyUnicodeKeyLayoutData", 4, init_uchr),
 	R("_UCKeyTranslate", t_UCKeyTranslate),
+	R("_KLGetCurrentKeyboardLayout", t_KLGetCurrentKeyboardLayout), R("_KLGetKeyboardLayoutProperty", t_KLGetKeyboardLayoutProperty),
 	G("_KBGetLayoutType", w_KBGetLayoutType, "u:i"), G("_LMGetKbdType", w_LMGetKbdType, "u:"),
 
 	D("_kUTTypeFileURL", 4, init_utfileurl), R("_LSOpenCFURLRef", t_LSOpenCFURLRef), R("_LSCopyDisplayNameForURL", t_LSCopyDisplayNameForURL), R("_NSMouseInRect", t_NSMouseInRect), R("_NSRectFill", t_NSRectFill),
