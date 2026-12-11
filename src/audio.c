@@ -187,6 +187,13 @@ static void t_AudioHardwareGetProperty(uint32_t *args, struct hres *r)
 	if (!f) f = sym("AudioHardwareGetProperty");
 	RET(f ? f(A(0), G2H(A(1)), G2H(A(2))) : kAudioHardwareUnspecifiedError);
 }
+static void t_AudioHardwareGetPropertyInfo(uint32_t *args, struct hres *r)
+{
+	// propID, *size, *writable
+	static OSStatus (*f)(UInt32, UInt32 *, Boolean *);
+	if (!f) f = sym("AudioHardwareGetPropertyInfo");
+	RET(f ? f(A(0), A(1) ? G2H(A(1)) : NULL, A(2) ? G2H(A(2)) : NULL) : kAudioHardwareUnspecifiedError);
+}
 static void t_AudioDeviceGetProperty(uint32_t *args, struct hres *r)
 {
 	// device, channel, isInput, propID, *size, data
@@ -530,6 +537,8 @@ static struct hfn au[] = {
 	G("_AudioQueueGetProperty", w_AudioQueueGetProperty, "i:oupp"),
 	G("_AudioQueueSetProperty", w_AudioQueueSetProperty, "i:oupu"),
 	R("_AudioHardwareGetProperty", t_AudioHardwareGetProperty),
+	R("_AudioHardwareGetPropertyInfo", t_AudioHardwareGetPropertyInfo),
+	R("_AudioHardwareAddPropertyListener", t_ok),	// device changes: see t_ok
 	R("_AudioDeviceGetProperty", t_AudioDeviceGetProperty),
 	R("_AudioDeviceGetPropertyInfo", t_AudioDeviceGetPropertyInfo),
 	R("_AudioDeviceSetProperty", t_AudioDeviceSetProperty),
