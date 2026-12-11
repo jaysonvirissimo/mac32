@@ -532,10 +532,14 @@ enum { K_NORMAL, K_STRET, K_FPRET, K_SUPER, K_SUPER_STRET };
 
 // Old programs drew from background threads (Celestia's loader updates its
 // splash window); AppKit now crashes on that. Messages from another thread
-// that draw or change a window or view run on the main thread instead.
+// that draw or change a window or view run on the main thread instead, and
+// so do the NSOpenGLContext messages that touch its view (DXHR renders on
+// its own thread and sends update from there; see call_host for update).
 static int ui_on_main(id target, const char *sel)
 {
 	if ([NSThread isMainThread] || object_isClass(target)) return 0;
+	if ([target isKindOfClass:[NSOpenGLContext class]])
+		return !strcmp(sel, "update") || !strcmp(sel, "setView:") || !strcmp(sel, "clearDrawable");
 	if (![target isKindOfClass:[NSView class]] && ![target isKindOfClass:[NSWindow class]]) return 0;
 	static const char *const pre[] = { "display", "set", "order", "make", "close", "start", "stop",
 					   "increment", "scroll", "lockFocus", "unlockFocus", "center", NULL };
@@ -568,6 +572,19 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 		if (!had && NSApp) [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 		return;
 	}
+// -[NSOpenGLContext update] from a render thread: the main thread may be
+// waiting for that thread, so the update runs later on the main thread,
+// with the context locked against the thread's drawing
+if (!strcmp(selname, "update") && ![NSThread isMainThread] && [target isKindOfClass:[NSOpenGLContext class]]) {
+	NSOpenGLContext *context = [target retain];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		CGLLockContext(context.CGLContextObj);
+		[context update];
+		CGLUnlockContext(context.CGLContextObj);
+		[context release];
+	});
+	return;
+}
 	if (ui_on_main(target, selname)) {
 		// the drawing may be OpenGL done with this thread's context (the
 		// caller waits meanwhile, so the context is used by one thread)
