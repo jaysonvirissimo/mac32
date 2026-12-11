@@ -332,6 +332,127 @@ static OSStatus w_HIViewGetFrame(id handle, CGRect *out)
 	return noErr;
 }
 static void w_SetPortWindowPort(void *handle) {}	// QuickDraw ports: nothing draws through them
+// ---- HIViews made from Cocoa views: an HIViewRef is the NSView ----
+// HIViewID: {signature, id}, 8 bytes, passed by value in two stack slots
+static const void *view_id_key = &view_id_key, *carbon_frame_key = &carbon_frame_key;
+static uint64_t view_id(uint32_t signature, int32_t id) { return ((uint64_t)signature << 32) | (uint32_t)id; }
+
+static OSStatus w_HICocoaViewCreate(id view, uint32_t options, void **out)
+{
+	if (!out) return paramErr;
+	if (view && ![view isKindOfClass:[NSView class]]) return paramErr;
+	if (!view) view = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
+	*out = view;
+	return noErr;
+}
+// a frame set before the view has a superview is in Carbon coordinates (y
+// down from the parent's top) and is turned around when the view is added
+static NSRect to_parent(NSView *parent, CGRect r)
+{
+	NSRect f = NSRectFromCGRect(r);
+	if (parent && !parent.isFlipped) f.origin.y = parent.bounds.size.height - r.origin.y - r.size.height;
+	return f;
+}
+static OSStatus w_HIViewSetFrame(id handle, const float *rect)
+{
+	NSView *v = view_of(handle);
+	if (!v || !rect) return paramErr;
+	CGRect r = guest_rect(rect);
+	on_main(^{
+		v.frame = to_parent(v.superview, r);
+		objc_setAssociatedObject(v, carbon_frame_key, v.superview ? nil : @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	});
+	return noErr;
+}
+static OSStatus w_HIViewAddSubview(id parent_handle, id child_handle)
+{
+	NSView *parent = view_of(parent_handle), *child = view_of(child_handle);
+	if (!parent || !child) return paramErr;
+	on_main(^{
+		[parent addSubview:child];
+		if (objc_getAssociatedObject(child, carbon_frame_key)) {
+			child.frame = to_parent(parent, NSRectToCGRect(child.frame));
+			objc_setAssociatedObject(child, carbon_frame_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		}
+	});
+	return noErr;
+}
+static OSStatus w_HIViewRemoveFromSuperview(id handle)
+{
+	NSView *v = view_of(handle);
+	if (!v) return paramErr;
+	on_main(^{ [v removeFromSuperview]; });
+	return noErr;
+}
+static OSStatus w_HIViewSetID(id handle, uint32_t signature, int32_t id)
+{
+	NSView *v = view_of(handle);
+	if (!v) return paramErr;
+	objc_setAssociatedObject(v, view_id_key, @(view_id(signature, id)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	return noErr;
+}
+static NSView *find_view(NSView *v, uint64_t want)
+{
+	NSNumber *mine = objc_getAssociatedObject(v, view_id_key);
+	if (mine && mine.unsignedLongLongValue == want) return v;
+	for (NSView *sub in v.subviews) {
+		NSView *found = find_view(sub, want);
+		if (found) return found;
+	}
+	return nil;
+}
+static OSStatus w_HIViewFindByID(id handle, uint32_t signature, int32_t id, void **out)
+{
+	NSView *start = view_of(handle);
+	if (!start || !out) return paramErr;
+	*out = NULL;
+	if (signature == kHIViewWindowContentID.signature && id == kHIViewWindowContentID.id) *out = start.window.contentView;
+	else *out = find_view(start, view_id(signature, id));
+	return *out ? noErr : errUnknownControl;
+}
+
+// HILayoutInfo on i386, mac68k alignment: version, then the top, left, bottom
+// and right bindings, 10 bytes each ({HIViewRef, HIBindingKind, CGFloat})
+struct layout32 { uint32_t version; struct __attribute__((packed, aligned(2))) { g32 to; uint16_t kind; float offset; } side[4]; };
+_Static_assert(__builtin_offsetof(struct layout32, side[3].kind) == 38, "HILayoutInfo bindings");
+static const void *layout_key = &layout_key;
+static OSStatus w_HIViewGetLayoutInfo(id handle, struct layout32 *info)
+{
+	NSView *v = view_of(handle);
+	if (!v || !info) return paramErr;
+	NSData *kinds = objc_getAssociatedObject(v, layout_key);
+	for (int i = 0; i < 4; i++) {
+		info->side[i].to = 0;			// the superview
+		info->side[i].kind = kinds ? ((const uint16_t *)kinds.bytes)[i] : 0;
+		info->side[i].offset = 0;
+	}
+	return noErr;
+}
+// bindings to the parent's edges become Cocoa autoresizing
+static OSStatus w_HIViewSetLayoutInfo(id handle, const struct layout32 *info)
+{
+	NSView *v = view_of(handle);
+	if (!v || !info) return paramErr;
+	uint16_t k[4];
+	for (int i = 0; i < 4; i++) k[i] = info->side[i].kind;
+	objc_setAssociatedObject(v, layout_key, [NSData dataWithBytes:k length:sizeof k], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	int top = k[0] == kHILayoutBindTop, left = k[1] == kHILayoutBindLeft;
+	int bottom = k[2] == kHILayoutBindBottom, right = k[3] == kHILayoutBindRight;
+	NSAutoresizingMaskOptions mask = 0;
+	if (left && right) mask |= NSViewWidthSizable;
+	else if (right) mask |= NSViewMinXMargin;
+	else mask |= NSViewMaxXMargin;
+	if (top && bottom) mask |= NSViewHeightSizable;
+	else if (bottom) mask |= NSViewMaxYMargin;	// Cocoa's y is up: the top margin flexes
+	else mask |= NSViewMinYMargin;
+	on_main(^{ v.autoresizingMask = mask; });
+	return noErr;
+}
+
+// the guest copies of the view ID constants
+static void init_content_id(g32 a) { memcpy(G2H(a), &kHIViewWindowContentID, 8); }
+static void init_grow_box_id(g32 a) { memcpy(G2H(a), &kHIViewWindowGrowBoxID, 8); }
+
 static OSStatus w_HIViewSetSubviewsNeedDisplayInShape(id view, void *shape)
 {
 	if (![view isKindOfClass:[NSView class]]) return paramErr;
@@ -593,6 +714,11 @@ static struct hfn carbon_windows_fns[] = {
 	G("_BeginAppModalStateForWindow", w_BeginAppModalStateForWindow, "i:o"),
 	G("_EndAppModalStateForWindow", w_EndAppModalStateForWindow, "i:o"),
 	G("_HIGetMousePosition", w_HIGetMousePosition, "i:uop"),
+	G("_HICocoaViewCreate", w_HICocoaViewCreate, "i:ouO"), G("_HIViewSetFrame", w_HIViewSetFrame, "i:op"),
+	G("_HIViewAddSubview", w_HIViewAddSubview, "i:oo"), G("_HIViewRemoveFromSuperview", w_HIViewRemoveFromSuperview, "i:o"),
+	G("_HIViewSetID", w_HIViewSetID, "i:oui"), G("_HIViewFindByID", w_HIViewFindByID, "i:ouiO"),
+	G("_HIViewGetLayoutInfo", w_HIViewGetLayoutInfo, "i:op"), G("_HIViewSetLayoutInfo", w_HIViewSetLayoutInfo, "i:op"),
+	D("_kHIViewWindowContentID", 8, init_content_id), D("_kHIViewWindowGrowBoxID", 8, init_grow_box_id),
 	G("_HIWindowChangeAvailability", w_HIWindowChangeAvailability, "i:ouu"),
 	G("_HIWindowGetGreatestAreaDisplay", w_HIWindowGetGreatestAreaDisplay, "i:ouupr"),
 	G("_HIWindowFindAtLocation", w_HIWindowFindAtLocation, "i:puuuOpp"),

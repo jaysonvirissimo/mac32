@@ -2,6 +2,7 @@
 // bounds in global coordinates (top left origin), attributes, title,
 // properties, visibility, and -[NSWindow initWithWindowRef:] handing back
 // the same window. Input rectangles are in read-only memory, as in programs.
+// Cocoa views join as HIViews: wrapped, framed, bound, named, found.
 typedef struct { float x, y, w, h; } HIRect;
 typedef void *WindowRef;
 extern int HIWindowCreate(unsigned cls, const int *attributes, const void *def, unsigned space, const HIRect *, WindowRef *);
@@ -25,6 +26,14 @@ extern void BringToFront(WindowRef), SendBehind(WindowRef, WindowRef);
 extern int CreateWindowGroup(unsigned, void **), SetWindowGroup(WindowRef, void *), SetWindowGroupLevel(void *, int);
 extern void *GetWindowGroup(WindowRef);
 extern int HIGetMousePosition(unsigned space, void *object, float *point);
+extern int HICocoaViewCreate(void *nsview, unsigned options, void **view);
+extern int HIViewSetFrame(void *, const HIRect *), HIViewAddSubview(void *parent, void *child);
+extern int HIViewSetID(void *, unsigned signature, int id), HIViewFindByID(void *start, unsigned signature, int id, void **);
+#pragma pack(push, 2)
+typedef struct { unsigned version; struct { void *to; unsigned short kind; float offset; } side[4]; char rest[40]; } HILayoutInfo;
+#pragma pack(pop)
+extern int HIViewGetLayoutInfo(void *, HILayoutInfo *), HIViewSetLayoutInfo(void *, const HILayoutInfo *);
+extern const struct { unsigned signature; int id; } kHIViewWindowContentID;
 extern int HIWindowFindAtLocation(const float *point, unsigned space, WindowRef start, unsigned options,
 				  WindowRef *, short *part, float *local);
 extern int CGWindowLevelForKey(int);
@@ -95,6 +104,22 @@ int main(void)
 	int shielding = CGWindowLevelForKey(19);	// kCGShieldingWindowLevelKey
 	if (SetWindowGroupLevel(group, shielding)) return 26;
 	if (objc_msgSend_level(w, sel_registerName("level")) != shielding) return 27;
+	// a Cocoa view as an HIView in the content view, as DXHR adds its GL view
+	void *content = HIViewGetRoot(w), *nsview = objc_msgSend(objc_msgSend(NSClassFromString(CFStringCreateWithCString(0, "NSView", 0x08000100)), sel_registerName("alloc")), sel_registerName("init"));
+	void *view = 0, *hit = 0;
+	static const HIRect inner = { 10, 20, 100, 50 };
+	if (HICocoaViewCreate(nsview, 0, &view) || view != nsview || HIViewSetFrame(view, &inner)) return 31;
+	HILayoutInfo layout;
+	if (HIViewGetLayoutInfo(view, &layout)) return 32;
+	layout.side[0].kind = layout.side[1].kind = 1;	// top, left
+	layout.side[2].kind = layout.side[3].kind = 2;	// bottom, right
+	if (HIViewSetLayoutInfo(view, &layout) || HIViewSetID(view, 'CoGL', 0)) return 33;
+	if (!HIViewFindByID(content, 'CoGL', 0, &hit) || hit) return 34;	// not added yet
+	if (HIViewAddSubview(content, view) || HIViewFindByID(content, 'CoGL', 0, &hit) || hit != view) return 35;
+	if (HIViewGetFrame(view, &got) || got.x != 10 || got.y != 20 || got.w != 100 || got.h != 50) return 36;
+	if ((long)objc_msgSend(view, sel_registerName("autoresizingMask")) != (2 | 16)) return 37;	// width and height sizable
+	if (HIViewFindByID(view, kHIViewWindowContentID.signature, kHIViewWindowContentID.id, &hit) || hit != content) return 38;
+	if (kHIViewWindowContentID.signature != 'wind' || kHIViewWindowContentID.id != 1) return 39;
 	HideWindow(w);
 	if (IsWindowVisible(w)) return 15;
 	DisposeWindow(w);
