@@ -39,3 +39,10 @@ extern void SetItemMark(MenuRef theMenu, MenuItemIndex item, CharParameter markC
 
 // Carbon events, declared for 32-bit only now
 extern OSStatus InstallStandardEventHandler(EventTargetRef inTarget);
+// Carbon event loop (exported by 64-bit HIToolbox, declared 32-bit only)
+extern void RunApplicationEventLoop(void);
+extern void QuitApplicationEventLoop(void);
+extern EventTargetRef GetWindowEventTarget(WindowRef inWindow);
+extern EventTargetRef GetControlEventTarget(ControlRef inControl);
+extern UInt32 GetDblTime(void);
+extern UInt32 GetCaretTime(void);

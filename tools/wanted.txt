@@ -288,11 +288,14 @@ GetAvailableWindowPositioningBounds
 GetBackColor
 GetCaretTime
 GetComponentInfo
+GetControlEventTarget
 GetCurrentEventKeyModifiers
+GetCurrentEventLoop
 GetCurrentEventQueue
 GetCurrentEventTime
 GetCurrentScrap
 GetCursor
+GetDblTime
 GetDragItemReferenceNumber
 GetDragMouse
 GetEventMonitorTarget
@@ -572,6 +575,7 @@ QDIsPortBuffered
 QTAudioContextCreateForAudioDevice
 QTAudioContextRelease
 QTMovieTimeScaleAttribute
+QuitApplicationEventLoop
 RGBBackColor
 RGBForeColor
 ReadLocation
@@ -584,6 +588,8 @@ RemoveEventLoopTimer
 RepositionWindow
 ResError
 ResolveAliasFile
+RunApplicationEventLoop
+RunCurrentEventLoop
 SCDynamicStoreCopyConsoleUser
 SCDynamicStoreCopyLocalHostName
 SCDynamicStoreCreate
@@ -645,6 +651,7 @@ SetClip
 SetCursor
 SetDSequenceMatrix
 SetEmptyRgn
+SetEventLoopTimerNextFireTime
 SetEventMask
 SetGWorld
 SetIdentityMatrix

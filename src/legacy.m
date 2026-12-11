@@ -683,6 +683,51 @@ static void t_InstallEventHandler(uint32_t *args, struct hres *r)
 	if (A(5)) U32(A(5)) = hobj_wrap(ref);
 	RET(rc);
 }
+// Event loop timers call the program's function with (timer, userData). The
+// host timer's context lives until RemoveEventLoopTimer.
+struct gtimer { g32 fn, ud; EventLoopTimerRef host; struct gtimer *next; };
+static struct gtimer *gtimers;
+static pthread_mutex_t gtimers_lock = PTHREAD_MUTEX_INITIALIZER;
+static void call_guest_timer(EventLoopTimerRef timer, void *p)
+{
+	struct gtimer *t = p;
+	gcall(t->fn, 2, hobj_wrap(timer), t->ud);
+}
+// (loop, double fireDelay, double interval, UPP, userData, *outTimer)
+static void t_InstallEventLoopTimer(uint32_t *args, struct hres *r)
+{
+	double delay, interval;
+	memcpy(&delay, args + 1, 8);
+	memcpy(&interval, args + 3, 8);
+	if (!A(5)) { RET(paramErr); return; }
+	struct gtimer *t = calloc(1, sizeof *t);
+	t->fn = A(5);
+	t->ud = A(6);
+	OSStatus rc = InstallEventLoopTimer(hobj_unwrap(A(0)), delay, interval, call_guest_timer, t, &t->host);
+	if (rc) { free(t); RET(rc); return; }
+	pthread_mutex_lock(&gtimers_lock);
+	t->next = gtimers;
+	gtimers = t;
+	pthread_mutex_unlock(&gtimers_lock);
+	if (A(7)) U32(A(7)) = hobj_wrap(t->host);
+	RET(noErr);
+}
+static void t_RemoveEventLoopTimer(uint32_t *args, struct hres *r)
+{
+	EventLoopTimerRef timer = hobj_unwrap(A(0));
+	OSStatus rc = RemoveEventLoopTimer(timer);
+	pthread_mutex_lock(&gtimers_lock);
+	for (struct gtimer **slot = &gtimers; *slot; slot = &(*slot)->next)
+		if ((*slot)->host == timer) {
+			struct gtimer *gone = *slot;
+			*slot = gone->next;
+			free(gone);
+			break;
+		}
+	pthread_mutex_unlock(&gtimers_lock);
+	RET(rc);
+}
+
 static EventTargetRef w_GetApplicationEventTarget(void) { return GetApplicationEventTarget(); }
 static EventQueueRef w_GetMainEventQueue(void) { return GetMainEventQueue(); }
 static uint32_t w_GetEventClass(EventRef e) { return GetEventClass(e); }
@@ -976,6 +1021,7 @@ static struct hfn legacy_fns[] = {
 	R("_fstatvfs", t_fstatvfs), R("_statvfs", t_statvfs),
 	R("_NewEventHandlerUPP", t_upp_identity), R("_DisposeEventHandlerUPP", t_nothing),
 	R("_InstallEventHandler", t_InstallEventHandler),
+	R("_InstallEventLoopTimer", t_InstallEventLoopTimer), R("_RemoveEventLoopTimer", t_RemoveEventLoopTimer),
 	R("_HIObjectCreate", t_HIObjectCreate), R("_HIObjectRegisterSubclass", t_HIObjectRegisterSubclass),
 	G("_HIObjectCopyClassID", HIObjectCopyClassID, "o:o"), G("_HIObjectGetEventTarget", HIObjectGetEventTarget, "o:o"),
 	R("_CreateEvent", t_CreateEvent), G("_RetainEvent", RetainEvent, "o:o"),
