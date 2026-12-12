@@ -20,7 +20,7 @@ build:
 # each program's output goes to build/<name>.log
 run: all
 	@fail=0; for t in $(T); do \
-		$(ENGINE) build/$$t > build/$$t.log 2>&1; s=$$?; \
+		"$(ENGINE)" build/$$t > build/$$t.log 2>&1; s=$$?; \
 		if [ $$s = 0 ]; then echo "pass  $$t"; \
 		else echo "FAIL  $$t (status $$s, see tests/build/$$t.log)"; fail=1; fi; \
 	done; exit $$fail
