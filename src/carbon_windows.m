@@ -166,17 +166,22 @@ static void w_DisposeWindow(void *handle)
 {
 	NSWindow *window = cocoa_window(handle);
 	if (!window) return;
-	on_main(^{ [window orderOut:nil]; [window close]; });
-	if (is_made(handle)) {
-		pthread_mutex_lock(&made_lock);
-		CFSetRemoveValue(made, handle);
-		NSCursor *old = nil;
-		if (!CFSetGetCount(made)) { old = carbon_cursor; carbon_cursor = nil; }
-		if (!disposed) disposed = CFSetCreateMutable(NULL, 0, NULL);
-		CFSetAddValue(disposed, handle);	// the window stays allocated (see made)
-		pthread_mutex_unlock(&made_lock);
-		[old release];
-	}
+	// Closing a key window queues a deactivation. Mark it disposed on
+	// the same queue that delivers events, even for a worker's DisposeWindow.
+	on_main(^{
+		if (is_made(handle)) {
+			pthread_mutex_lock(&made_lock);
+			CFSetRemoveValue(made, handle);
+			NSCursor *old = nil;
+			if (!CFSetGetCount(made)) { old = carbon_cursor; carbon_cursor = nil; }
+			if (!disposed) disposed = CFSetCreateMutable(NULL, 0, NULL);
+			CFSetAddValue(disposed, handle);	// the window stays allocated (see made)
+			pthread_mutex_unlock(&made_lock);
+			[old release];
+		}
+		[window orderOut:nil];
+		[window close];
+	});
 }
 
 // [[NSWindow alloc] initWithWindowRef:ref] is the window ref already is
@@ -702,6 +707,8 @@ static UInt32 carbon_modifiers(NSEventModifierFlags f)
 static char target_key;
 static OSStatus send_carbon(NSWindow *w, EventRef e)
 {
+	// The program may already have freed the window handler's user data.
+	if (w && is_disposed(w)) return eventNotHandledErr;
 	HIObjectRef object = w ? (HIObjectRef)objc_getAssociatedObject(w, &target_key) : NULL;
 	OSStatus s = eventNotHandledErr;
 	if (object) s = SendEventToEventTarget(e, HIObjectGetEventTarget(object));
