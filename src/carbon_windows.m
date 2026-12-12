@@ -103,14 +103,16 @@ static void update_cursor(void)
 int mac32_carbon_set_cursor(NSCursor *cursor)
 {
 	// DXHR sends -set from a worker. Queue only the update, so a late
-	// dispatch cannot overwrite a newer request or outlive the last window.
+	// dispatch cannot overwrite a newer request. The request is kept while
+	// there is no window: a program that makes a new window for a display
+	// mode does not set its cursor again.
 	pthread_mutex_lock(&made_lock);
 	int has_windows = made && CFSetGetCount(made);
 	NSCursor *old = carbon_cursor;
-	if (has_windows) carbon_cursor = [cursor retain];
+	carbon_cursor = [cursor retain];
 	pthread_mutex_unlock(&made_lock);
-	if (!has_windows) return 0;
 	[old release];
+	if (!has_windows) return 0;
 	if (![NSThread isMainThread]) dispatch_async(dispatch_get_main_queue(), ^{ update_cursor(); });
 	else {
 		if (!is_made(NSApp.keyWindow)) return 0;
@@ -172,12 +174,9 @@ static void w_DisposeWindow(void *handle)
 		if (is_made(handle)) {
 			pthread_mutex_lock(&made_lock);
 			CFSetRemoveValue(made, handle);
-			NSCursor *old = nil;
-			if (!CFSetGetCount(made)) { old = carbon_cursor; carbon_cursor = nil; }
 			if (!disposed) disposed = CFSetCreateMutable(NULL, 0, NULL);
 			CFSetAddValue(disposed, handle);	// the window stays allocated (see made)
 			pthread_mutex_unlock(&made_lock);
-			[old release];
 		}
 		[window orderOut:nil];
 		[window close];
