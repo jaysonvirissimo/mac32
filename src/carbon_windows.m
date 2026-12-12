@@ -79,6 +79,46 @@ static uint32_t attributes_of(NSWindow *window)
 	return attributes;
 }
 
+// DXHR sets a custom NSCursor (including a transparent one during play).
+// AppKit can replace it with the arrow as the key window changes, *after*
+// the program has set it. The request spans that handoff. Only remember
+// guest -set messages, never the cursor AppKit sets on its own.
+static NSCursor *carbon_cursor;	// protected by made_lock
+
+static void update_cursor(void)
+{
+	if (!NSApp.active) return;
+	NSWindow *w = NSApp.keyWindow;
+	pthread_mutex_lock(&made_lock);
+	NSCursor *requested = carbon_cursor && w && CFSetContainsValue(made, w) ? [carbon_cursor retain] : nil;
+	pthread_mutex_unlock(&made_lock);
+	if (!requested) return;
+	NSView *view = w.contentView;
+	NSPoint point = [view convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil];
+	NSCursor *cursor = NSPointInRect(point, view.visibleRect) ? requested : NSCursor.arrowCursor;
+	if (NSCursor.currentCursor != cursor) [cursor set];
+	[requested release];
+}
+
+int mac32_carbon_set_cursor(NSCursor *cursor)
+{
+	// DXHR sends -set from a worker. Queue only the update, so a late
+	// dispatch cannot overwrite a newer request or outlive the last window.
+	pthread_mutex_lock(&made_lock);
+	int has_windows = made && CFSetGetCount(made);
+	NSCursor *old = carbon_cursor;
+	if (has_windows) carbon_cursor = [cursor retain];
+	pthread_mutex_unlock(&made_lock);
+	if (!has_windows) return 0;
+	[old release];
+	if (![NSThread isMainThread]) dispatch_async(dispatch_get_main_queue(), ^{ update_cursor(); });
+	else {
+		if (!is_made(NSApp.keyWindow)) return 0;
+		update_cursor();
+	}
+	return 1;
+}
+
 // A Carbon window without a title bar can still be the active window
 // (SelectWindow activates it). A borderless NSWindow refuses key and main
 // status, so keys had no window to go to and the program was never told that
@@ -130,9 +170,12 @@ static void w_DisposeWindow(void *handle)
 	if (is_made(handle)) {
 		pthread_mutex_lock(&made_lock);
 		CFSetRemoveValue(made, handle);
+		NSCursor *old = nil;
+		if (!CFSetGetCount(made)) { old = carbon_cursor; carbon_cursor = nil; }
 		if (!disposed) disposed = CFSetCreateMutable(NULL, 0, NULL);
 		CFSetAddValue(disposed, handle);	// the window stays allocated (see made)
 		pthread_mutex_unlock(&made_lock);
+		[old release];
 	}
 }
 
@@ -853,9 +896,10 @@ int mac32_dispatch_cocoa_event(double timeout)
 	@autoreleasepool {
 		NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:timeout]
 						    inMode:NSDefaultRunLoopMode dequeue:YES];
-		if (!ev) return 0;
-		[NSApp sendEvent:ev];
-		return 1;
+		if (ev) [NSApp sendEvent:ev];
+		// nextEvent can process focus changes even when it returns nil.
+		update_cursor();
+		return ev != nil;
 	}
 }
 

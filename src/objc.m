@@ -612,6 +612,10 @@ static int ui_on_main(id target, const char *sel)
 static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 		      const uint32_t *ga, struct hres *r, g32 sret)
 {
+	if (!strcmp(selname, "set") && [target isKindOfClass:[NSCursor class]] && !super_cls) {
+		extern int mac32_carbon_set_cursor(NSCursor *);
+		if (mac32_carbon_set_cursor(target)) return;
+	}
 	if (!strcmp(selname, "makeCurrentContext") && [target isKindOfClass:[NSOpenGLContext class]]) {
 		[(NSOpenGLContext *)target makeCurrentContext];
 		gl_last_context = CGLGetCurrentContext();
