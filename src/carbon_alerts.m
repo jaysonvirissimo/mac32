@@ -28,6 +28,8 @@ struct standard_alert {
 	NSString *message, *explanation;
 	NSString *titles[3];	// by item: OK, Cancel, Other
 	int default_item, cancel_item;
+	NSAlert *panel;		// made on the main thread, by the first call that needs it
+	int order[3], count;	// the items of the panel's buttons, in its order
 };
 
 static void t_GetStandardAlertDefaultParams(uint32_t *args, struct hres *r)
@@ -66,28 +68,58 @@ static void t_CreateStandardAlert(uint32_t *args, struct hres *r)
 	RET(noErr);
 }
 
-static int run_alert(const struct standard_alert *alert)
+// The Cocoa alert for a standard alert. GetDialogWindow can ask for it before
+// RunStandardAlert: a program gives the window a group and a level first.
+static NSAlert *alert_panel(struct standard_alert *alert)
 {
+	if (alert->panel) return alert->panel;
 	// the default button first: it answers Return
-	int order[3], n = 0;
+	int n = 0;
 	if (alert->default_item >= 1 && alert->default_item <= 3 && alert->titles[alert->default_item - 1])
-		order[n++] = alert->default_item;
+		alert->order[n++] = alert->default_item;
 	for (int item = 1; item <= 3; item++)
-		if (alert->titles[item - 1] && item != alert->default_item) order[n++] = item;
-	if (!n) return kAlertStdAlertOKButton;
+		if (alert->titles[item - 1] && item != alert->default_item) alert->order[n++] = item;
+	alert->count = n;
 
-	NSAlert *panel = [[NSAlert new] autorelease];
+	NSAlert *panel = [NSAlert new];
 	panel.messageText = alert->message;
 	panel.informativeText = alert->explanation;
 	panel.alertStyle = alert->type == kAlertStopAlert ? NSAlertStyleCritical :
 		alert->type == kAlertCautionAlert ? NSAlertStyleWarning : NSAlertStyleInformational;
 	for (int i = 0; i < n; i++) {
-		NSButton *button = [panel addButtonWithTitle:alert->titles[order[i] - 1]];
-		if (order[i] == alert->cancel_item) button.keyEquivalent = @"\033";
+		NSButton *button = [panel addButtonWithTitle:alert->titles[alert->order[i] - 1]];
+		if (alert->order[i] == alert->cancel_item) button.keyEquivalent = @"\033";
 	}
+	return alert->panel = panel;
+}
+
+static int run_alert(struct standard_alert *alert)
+{
+	NSAlert *panel = alert_panel(alert);
+	if (!alert->count) return kAlertStdAlertOKButton;
 	NSModalResponse response = [panel runModal];
 	long index = response - NSAlertFirstButtonReturn;
-	return index >= 0 && index < n ? order[index] : order[0];
+	return index >= 0 && index < alert->count ? alert->order[index] : alert->order[0];
+}
+
+static void on_main(void (^block)(void))
+{
+	if ([NSThread isMainThread]) block();
+	else dispatch_sync(dispatch_get_main_queue(), block);
+}
+
+static void t_GetDialogWindow(uint32_t *args, struct hres *r)
+{
+	// the window of a dialog: here only of a standard alert that is not run yet
+	struct standard_alert *alert = A(0) ? hobj_unwrap(A(0)) : NULL;
+	if (!alert) { RET(0); return; }
+	__block NSWindow *window;
+	on_main(^{
+		NSAlert *panel = alert_panel(alert);
+		[panel layout];
+		window = panel.window;
+	});
+	RET(hobj_wrap(window));
 }
 
 static void t_RunStandardAlert(uint32_t *args, struct hres *r)
@@ -99,10 +131,13 @@ static void t_RunStandardAlert(uint32_t *args, struct hres *r)
 	__block int item;
 	const char *answer = getenv("MAC32_ALERT_ANSWER");
 	if (answer && *answer) item = atoi(answer);
-	else if ([NSThread isMainThread]) item = run_alert(alert);
-	else dispatch_sync(dispatch_get_main_queue(), ^{ item = run_alert(alert); });
+	else on_main(^{ item = run_alert(alert); });
 	fprintf(stderr, "[mac32] alert: answered with item %d\n", item);
 	if (A(2)) *(int16_t *)G2H(A(2)) = (int16_t)item;
+	if (alert->panel) {
+		NSAlert *panel = alert->panel;
+		on_main(^{ [panel.window orderOut:nil]; [panel release]; });
+	}
 	[alert->message release];
 	[alert->explanation release];
 	for (int i = 0; i < 3; i++) [alert->titles[i] release];
@@ -114,6 +149,7 @@ static struct hfn carbon_alert_entries[] = {
 	R("_GetStandardAlertDefaultParams", t_GetStandardAlertDefaultParams),
 	R("_CreateStandardAlert", t_CreateStandardAlert),
 	R("_RunStandardAlert", t_RunStandardAlert),
+	R("_GetDialogWindow", t_GetDialogWindow),
 };
 
 void thunks_carbon_alerts_init(void) { REGISTER(carbon_alert_entries); }
