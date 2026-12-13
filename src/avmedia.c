@@ -8,6 +8,13 @@
 // descriptions) is not guest memory, so the guest gets copies: pixels between
 // lock and unlock (copied back unless the lock was read-only), the rest in a
 // ring of guest blocks that stay valid for a while, like the sample buffer.
+//
+// Rows of a pixel buffer: the guest sees a single-plane buffer with rows of
+// width x bytes per pixel rounded up to 16, the layout CoreVideo gave i386
+// programs. Today's decoders pad rows to 64 bytes (720 pixels of 2vuy: 1472
+// bytes, not 1440), and programs of that era compare bytes per row x height
+// with a buffer sized for 16-byte rows and drop the frame when it is larger.
+// The guest copy is repacked row by row at lock and unlock.
 #include "thunks.h"
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
@@ -99,8 +106,36 @@ static int32_t w_CMSampleBufferGetNumSamples(CMSampleBufferRef b) { return (int3
 
 // ---- pixel buffers ---------------------------------------------------------------------
 enum { LOCKS = 16 };
-static struct { CVPixelBufferRef pb; g32 g; size_t n; int read_only; } locks[LOCKS];
+static struct { CVPixelBufferRef pb; g32 g; size_t n, rows, row_bytes; int read_only; } locks[LOCKS];
 static pthread_mutex_t locks_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// The guest's bytes per row (see the top of the file); the host's for planar
+// buffers and formats without a block size.
+static size_t guest_row_bytes(CVPixelBufferRef pb)
+{
+	size_t host = CVPixelBufferGetBytesPerRow(pb);
+	if (CVPixelBufferIsPlanar(pb)) return host;
+	CFDictionaryRef d = CVPixelFormatDescriptionCreateWithPixelFormatType(NULL, CVPixelBufferGetPixelFormatType(pb));
+	if (!d) return host;
+	int bits = 0, block = 1;
+	CFNumberRef num = CFDictionaryGetValue(d, kCVPixelFormatBitsPerBlock);
+	if (num) CFNumberGetValue(num, kCFNumberIntType, &bits);
+	num = CFDictionaryGetValue(d, kCVPixelFormatBlockWidth);
+	if (num) CFNumberGetValue(num, kCFNumberIntType, &block);
+	CFRelease(d);
+	if (bits <= 0 || block <= 0) return host;
+	size_t blocks = (CVPixelBufferGetWidth(pb) + (size_t)block - 1) / (size_t)block;
+	size_t packed = (blocks * (size_t)bits / 8 + 15) & ~(size_t)15;
+	return packed && packed < host ? packed : host;
+}
+
+// Copies rows between two strides (one copy when they agree).
+static void copy_rows(void *dst, size_t dst_row, const void *src, size_t src_row, size_t rows, size_t n)
+{
+	if (dst_row == src_row) { memcpy(dst, src, n); return; }
+	size_t w = dst_row < src_row ? dst_row : src_row;
+	for (size_t y = 0; y < rows; y++) memcpy((char *)dst + y * dst_row, (const char *)src + y * src_row, w);
+}
 static void t_CVPixelBufferLockBaseAddress(uint32_t *args, struct hres *r)
 {
 	// buffer, CVOptionFlags (64 bits)
@@ -108,15 +143,19 @@ static void t_CVPixelBufferLockBaseAddress(uint32_t *args, struct hres *r)
 	uint64_t flags = A(1) | (uint64_t)A(2) << 32;
 	CVReturn rc = CVPixelBufferLockBaseAddress(pb, flags);
 	if (rc) { RET(rc); return; }
-	size_t n = CVPixelBufferGetDataSize(pb);
-	if (!n) n = CVPixelBufferGetBytesPerRow(pb) * CVPixelBufferGetHeight(pb);
+	size_t host_row = CVPixelBufferGetBytesPerRow(pb), row = guest_row_bytes(pb), rows = CVPixelBufferGetHeight(pb);
+	size_t n = row * rows;
+	if (row == host_row) {
+		size_t size = CVPixelBufferGetDataSize(pb);
+		if (size) n = size;
+	}
 	g32 g = gmalloc((uint32_t)(n ? n : 1));
 	void *base = CVPixelBufferGetBaseAddress(pb);
-	if (base) memcpy(G2H(g), base, n);
+	if (base) copy_rows(G2H(g), row, base, host_row, rows, n);
 	pthread_mutex_lock(&locks_lock);
 	int i = 0;
 	while (i < LOCKS && locks[i].pb) i++;
-	if (i < LOCKS) { locks[i].pb = pb; locks[i].g = g; locks[i].n = n; locks[i].read_only = (flags & kCVPixelBufferLock_ReadOnly) != 0; }
+	if (i < LOCKS) { locks[i].pb = pb; locks[i].g = g; locks[i].n = n; locks[i].rows = rows; locks[i].row_bytes = row; locks[i].read_only = (flags & kCVPixelBufferLock_ReadOnly) != 0; }
 	pthread_mutex_unlock(&locks_lock);
 	if (i == LOCKS) { gfree(g); CVPixelBufferUnlockBaseAddress(pb, flags); RET(kCVReturnError); return; }
 	RET(kCVReturnSuccess);
@@ -135,20 +174,23 @@ static void t_CVPixelBufferUnlockBaseAddress(uint32_t *args, struct hres *r)
 	CVPixelBufferRef pb = hobj_unwrap(A(0));
 	uint64_t flags = A(1) | (uint64_t)A(2) << 32;
 	g32 g = 0;
-	size_t n = 0;
+	size_t n = 0, rows = 0, row = 0;
 	int read_only = 1;
 	pthread_mutex_lock(&locks_lock);
 	for (int i = 0; i < LOCKS; i++)
-		if (locks[i].pb == pb) { g = locks[i].g; n = locks[i].n; read_only = locks[i].read_only; locks[i].pb = NULL; break; }
+		if (locks[i].pb == pb) {
+			g = locks[i].g; n = locks[i].n; rows = locks[i].rows; row = locks[i].row_bytes;
+			read_only = locks[i].read_only; locks[i].pb = NULL; break;
+		}
 	pthread_mutex_unlock(&locks_lock);
 	if (g) {
 		void *base = CVPixelBufferGetBaseAddress(pb);
-		if (!read_only && base) memcpy(base, G2H(g), n);
+		if (!read_only && base) copy_rows(base, CVPixelBufferGetBytesPerRow(pb), G2H(g), row, rows, n);
 		gfree(g);
 	}
 	RET(CVPixelBufferUnlockBaseAddress(pb, flags));
 }
-static uint32_t w_CVPixelBufferGetBytesPerRow(CVPixelBufferRef pb) { return (uint32_t)CVPixelBufferGetBytesPerRow(pb); }
+static uint32_t w_CVPixelBufferGetBytesPerRow(CVPixelBufferRef pb) { return (uint32_t)guest_row_bytes(pb); }
 static uint32_t w_CVPixelBufferGetHeight(CVPixelBufferRef pb) { return (uint32_t)CVPixelBufferGetHeight(pb); }
 static uint32_t w_CVPixelBufferGetWidth(CVPixelBufferRef pb) { return (uint32_t)CVPixelBufferGetWidth(pb); }
 static uint32_t w_CVPixelBufferGetTypeID(void) { return (uint32_t)CVPixelBufferGetTypeID(); }
