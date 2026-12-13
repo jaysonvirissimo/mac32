@@ -95,6 +95,12 @@ static uint32_t w_GetCurrentEventButtonState(void)
 	}
 	return state;
 }
+static int w_CGAssociateMouseAndMouseCursorPosition(int associated)
+{
+	extern void mac32_cursor_mouse_associated(int);
+	mac32_cursor_mouse_associated(associated);
+	return CGAssociateMouseAndMouseCursorPosition(associated);
+}
 static int w_CGWarpMouseCursorPosition(float x, float y) { return CGWarpMouseCursorPosition(CGPointMake(x, y)); }
 static int32_t w_CFArrayGetCount(CFArrayRef a) { return (int32_t)CFArrayGetCount(a); }
 static const void *w_CFArrayGetValueAtIndex(CFArrayRef a, int32_t i) { return CFArrayGetValueAtIndex(a, i); }
@@ -711,7 +717,7 @@ static struct hfn apple[] = {
 	G("_CGDisplayShowCursor", CGDisplayShowCursor, "i:u"),
 	G("_CGCursorIsVisible", w_CGCursorIsVisible, "i:"),
 	G("_CGWarpMouseCursorPosition", w_CGWarpMouseCursorPosition, "i:ff"),
-	G("_CGAssociateMouseAndMouseCursorPosition", CGAssociateMouseAndMouseCursorPosition, "i:i"),
+	G("_CGAssociateMouseAndMouseCursorPosition", w_CGAssociateMouseAndMouseCursorPosition, "i:i"),
 	G("_CGWindowLevelForKey", CGWindowLevelForKey, "i:i"),
 	G("_CGDisplayIDToOpenGLDisplayMask", CGDisplayIDToOpenGLDisplayMask, "u:u"),
 	G("_CGOpenGLDisplayMaskToDisplayID", CGOpenGLDisplayMaskToDisplayID, "u:u"),

@@ -84,6 +84,16 @@ static uint32_t attributes_of(NSWindow *window)
 // the program has set it. The request spans that handoff. Only remember
 // guest -set messages, never the cursor AppKit sets on its own.
 static NSCursor *carbon_cursor;	// protected by made_lock
+// While the program holds the pointer still (mouse-look), where the pointer
+// stands says nothing about the window it works in: its cursor applies
+// everywhere, as it did on a 32-bit system, which changed no cursor without a
+// pointer move.
+static volatile int mouse_detached;
+// After the application becomes active again, its cursor is set again for a
+// short time even when AppKit already takes it for the current one: the
+// window server may show another application's cursor until a set.
+static CFAbsoluteTime reactivated_until;	// main thread
+static int report_activation;			// main thread
 
 static void update_cursor(void)
 {
@@ -95,9 +105,21 @@ static void update_cursor(void)
 	if (!requested) return;
 	NSView *view = w.contentView;
 	NSPoint point = [view convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil];
-	NSCursor *cursor = NSPointInRect(point, view.visibleRect) ? requested : NSCursor.arrowCursor;
-	if (NSCursor.currentCursor != cursor) [cursor set];
+	int inside = NSPointInRect(point, view.visibleRect), detached = mouse_detached;
+	NSCursor *cursor = inside || detached ? requested : NSCursor.arrowCursor;
+	if (report_activation) {
+		report_activation = 0;
+		fprintf(stderr, "[mac32] cursor: active again; pointer %s the content, %s; the program's cursor %s AppKit's current one\n",
+			inside ? "in" : "outside", detached ? "held by the program" : "free", NSCursor.currentCursor == requested ? "is" : "is not");
+	}
+	if (CFAbsoluteTimeGetCurrent() < reactivated_until || NSCursor.currentCursor != cursor) [cursor set];
 	[requested release];
+}
+
+void mac32_cursor_mouse_associated(int associated)
+{
+	mouse_detached = !associated;
+	dispatch_async(dispatch_get_main_queue(), ^{ update_cursor(); });
 }
 
 int mac32_carbon_set_cursor(NSCursor *cursor)
@@ -869,6 +891,11 @@ static void watch_windows(void)
 	}];
 	[center addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
 		send_window_event(n.object, kEventWindowDeactivated, 0);
+	}];
+	[center addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		reactivated_until = CFAbsoluteTimeGetCurrent() + 0.5;
+		report_activation = 1;
+		update_cursor();
 	}];
 }
 static void watch_input(NSWindow *w)
