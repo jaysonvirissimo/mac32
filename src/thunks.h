@@ -14,6 +14,11 @@ struct hfn {
 	g32 addr;		// stub or data address once bound
 	uint32_t idx;
 	uint8_t gl;		// an OpenGL/GLU call: needs a current context
+	uint8_t fast;		// G: only 32-bit integer and pointer arguments (fast_n of them), set when bound
+	uint8_t fast_n;
+	uint8_t fast_sext;	// G: bit k set when argument k is sign-extended (i)
+	uint8_t fast_obj;	// G: bit k set when argument k is a host object handle (o)
+	char fast_ret;		// G: the return code (v, i, u, p, b)
 };
 
 #define G(n, f, s) { .name = n, .kind = 'G', .fn = (void *)(f), .sig = s }

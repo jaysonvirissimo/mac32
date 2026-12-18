@@ -56,6 +56,44 @@ void thunk_register(struct hfn *list, size_t n)
 	}
 }
 
+// A generic entry whose arguments are all 32-bit integers, pointers or host object
+// handles (i, u, p, o), at most six, and whose return is v, i, u, p or b, can be called directly: the
+// arguments go in the six integer registers, with no signature to read per call.
+static void plan_fast(struct hfn *f)
+{
+	const char *s = f->sig;
+	if (f->kind != 'G' || !s || !strchr("viupb", s[0]) || s[1] != ':') return;
+	uint8_t n = 0, sext = 0, obj = 0;
+	for (s += 2; *s; s++, n++) {
+		if (n == 6 || !strchr("iupo", *s)) return;
+		if (*s == 'i') sext |= 1u << n;
+		if (*s == 'o') obj |= 1u << n;
+	}
+	f->fast_n = n;
+	f->fast_sext = sext;
+	f->fast_obj = obj;
+	f->fast_ret = f->sig[0];
+	f->fast = 1;
+}
+
+static void call_fast(struct hfn *h, uint32_t *a, struct hres *r)
+{
+	uint64_t v[6] = {0};
+	for (int k = 0; k < h->fast_n; k++)
+		v[k] = h->fast_sext >> k & 1 ? (uint64_t)(int64_t)(int32_t)a[k]
+		     : h->fast_obj >> k & 1 ? (uint64_t)(uintptr_t)hobj_unwrap(a[k]) : a[k];
+	// Extra registers are ignored by a callee with fewer parameters (SysV x86_64).
+	uint64_t rax = ((uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))h->fn)
+		(v[0], v[1], v[2], v[3], v[4], v[5]);
+	switch (h->fast_ret) {
+	case 'v': break;
+	case 'b': r->rax = rax & 0xff; break;
+	case 'p': if (rax >> 32) die("%s returned a high pointer %#llx", h->name, (unsigned long long)rax);
+		/* fall through */
+	default: r->rax = (uint32_t)rax; break;
+	}
+}
+
 static g32 bind_entry(struct hfn *f)
 {
 	if (f->kind == 'D') {
@@ -66,6 +104,7 @@ static g32 bind_entry(struct hfn *f)
 		return f->addr;
 	}
 	if (!f->addr) {
+		plan_fast(f);
 		f->idx = nhfn;
 		table[nhfn++] = f;
 		f->addr = make_stub(f->idx);
@@ -308,7 +347,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	ring[ring_n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	switch (h->kind) {
-	case 'G': call_generic(h, args, r); break;
+	case 'G': if (h->fast) call_fast(h, args, r); else call_generic(h, args, r); break;
 	case 'R': ((rawfn)h->fn)(args, r); break;
 	case 'M': cur_idx = idx; call_missing(args, r); break;
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;
