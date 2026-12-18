@@ -48,15 +48,6 @@ void cpu_init(void);
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 void cpu_stack_bounds(g32 *base, uint32_t *size);	// this thread's guest stack
 void cpu_fresh_stack(void);			// zeroed guest stack for main, after the initializers
-
-// A thread block, in guest memory: the guest's pthread_self record and its key
-// slots, read by guest code without a host call (guest/rtfast.c keeps the same
-// layout). Keys 1 to TB_SLOTS-1 are slots; key 0 is never handed out.
-#define TB_SLOTS 256
-struct tblock { g32 self; uint32_t nslots; g32 slot[TB_SLOTS]; };
-g32 cpu_stack_map(void);			// guest address of the stack map
-g32 cpu_thread_block(void);			// this thread's block
-void cpu_clear_key_slot(uint32_t slot);		// a reused key reads NULL in every thread
 uint64_t gcall(g32 fn, int nargs, ...);
 uint64_t cpu_tsd_get(void);				// host stack slot of t_call32; restore it after
 void cpu_tsd_set(uint64_t v);				// a longjmp out of guest code			// call cdecl guest code, 32-bit args

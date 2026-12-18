@@ -1,7 +1,7 @@
 // pthread_self, pthread_equal and thread keys, which run as 32-bit code
 // (guest/rtfast.c) unless MAC32_HOSTCALLS=1: values are per thread, a new key
-// reads NULL in every thread (also one reused after a delete), and keys past
-// the thread block's slots (the host range) work the same way.
+// reads NULL in every thread (also one reused after a delete), and
+// 300 keys at once work the same way.
 #include <pthread.h>
 
 static pthread_key_t k1, k2;
@@ -41,7 +41,7 @@ int main(void)
 	pthread_key_t k3;
 	if (pthread_key_create(&k3, 0) || pthread_getspecific(k3)) return 9;
 
-	// past the slots in the thread block: host keys
+	// many keys at once
 	pthread_key_t many[300];
 	int n = 0;
 	for (; n < 300; n++) if (pthread_key_create(&many[n], 0)) break;

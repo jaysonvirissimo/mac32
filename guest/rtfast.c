@@ -8,18 +8,28 @@
 typedef unsigned long size_t;
 
 // ---- threads -------------------------------------------------------------------
-// The thread block of the current thread (struct tblock in src/mac32.h): found
-// from %esp through the stack map, one entry per 4 KB page of guest space. 0
-// when this stack is not one mac32 made (then the host answers).
-#define TB_SLOTS 256
-struct tblock { unsigned self, nslots; unsigned slot[TB_SLOTS]; };
-extern unsigned *mac32_stack_map;
+// 32-bit code reaches the host's thread data through %gs. A guest key is twice
+// a host key (src/pthread.c), so its value is at %gs:4*key, where inline i386
+// code also looks. mac32_guest_keys has a 1 for each key the program holds.
+#define KEY_LIMIT 2048
+extern unsigned mac32_identity_offset;
+extern unsigned char *mac32_guest_keys;
 
-static inline struct tblock *block(void)
+static inline unsigned read_slot(unsigned offset)
 {
-	unsigned esp;
-	__asm__ volatile("movl %%esp, %0" : "=r"(esp));
-	return (struct tblock *)mac32_stack_map[esp >> 12];
+	unsigned v;
+	__asm__ volatile("movl %%gs:(%1), %0" : "=r"(v) : "r"(offset) : "memory");
+	return v;
+}
+
+static inline void write_slot(unsigned offset, unsigned v)
+{
+	__asm__ volatile("movl %0, %%gs:(%1)" : : "r"(v), "r"(offset) : "memory");
+}
+
+static inline int valid_key(unsigned key)
+{
+	return key < KEY_LIMIT && __atomic_load_n(&mac32_guest_keys[key], __ATOMIC_ACQUIRE);
 }
 
 unsigned mac32_host_pthread_self(void);
@@ -28,8 +38,8 @@ int mac32_host_pthread_setspecific(unsigned key, const void *value);
 
 unsigned mac32_guest_pthread_self(void)
 {
-	struct tblock *b = block();
-	return b && b->self ? b->self : mac32_host_pthread_self();
+	unsigned self = read_slot(mac32_identity_offset);
+	return self ? self : mac32_host_pthread_self();
 }
 
 // a pthread_t is a guest thread record whose first 8 bytes are the host thread
@@ -42,16 +52,14 @@ int mac32_guest_pthread_equal(unsigned a, unsigned b)
 
 void *mac32_guest_pthread_getspecific(unsigned key)
 {
-	struct tblock *b;
-	if (key < TB_SLOTS && (b = block())) return (void *)b->slot[key];
+	if (valid_key(key)) return (void *)read_slot(key * 4);
 	return mac32_host_pthread_getspecific(key);
 }
 
 int mac32_guest_pthread_setspecific(unsigned key, const void *value)
 {
-	struct tblock *b;
-	if (key < TB_SLOTS && (b = block())) {
-		b->slot[key] = (unsigned)value;
+	if (valid_key(key)) {
+		write_slot(key * 4, (unsigned)value);
 		return 0;
 	}
 	return mac32_host_pthread_setspecific(key, value);
@@ -86,7 +94,7 @@ void *mac32_guest_memmove(void *d, const void *s, size_t n)
 {
 	u8 *dp = d;
 	const u8 *sp = s;
-	if (dp <= sp || dp >= sp + n) { copy_up(dp, sp, n); return d; }	// forward is safe
+	if (dp == sp || (size_t)dp - (size_t)sp >= n) { copy_up(dp, sp, n); return d; }	// forward is safe
 	dp += n; sp += n;					// d above s, overlapping: from the end
 	for (; n >= 16; n -= 16) { dp -= 16; sp -= 16; _mm_storeu_si128((__m128i *)dp, _mm_loadu_si128((const __m128i *)sp)); }
 	for (; n; n--) *--dp = *--sp;

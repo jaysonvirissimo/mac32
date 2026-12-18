@@ -174,6 +174,7 @@ static void t_condattr_destroy(uint32_t *args, struct hres *r) { (void)args; RET
 // Guest pthread_t is a pointer to this 16-byte guest record.
 struct gthread { uint64_t host; uint32_t retval; g32 fn; g32 stack_base; uint32_t stack_size; };	// fn: start routine, for logs
 static __thread g32 self_rec;
+static void publish_self(void);
 static __thread jmp_buf *exit_jb;
 static __thread uint32_t exit_value;
 
@@ -198,7 +199,7 @@ static void *thread_main(void *p)
 	if (s.go) dispatch_semaphore_wait(s.go, DISPATCH_TIME_FOREVER);
 	cpu_thread_init(s.stack);
 	self_rec = s.rec;
-	if (self_rec) ((struct tblock *)G2H(cpu_thread_block()))->self = self_rec;
+	publish_self();
 	if (self_rec) { struct gthread *t = G2H(self_rec); cpu_stack_bounds(&t->stack_base, &t->stack_size); }
 	jmp_buf jb;
 	uint64_t tsd = cpu_tsd_get();
@@ -322,7 +323,7 @@ static void t_self(uint32_t *args, struct hres *r)
 {
 	(void)args;
 	if (!self_rec) self_rec = thread_record(pthread_self());
-	((struct tblock *)G2H(cpu_thread_block()))->self = self_rec;	// guest/rtfast.c reads it there
+	publish_self();
 	RET(self_rec);
 }
 // pthread_get_stackaddr_np / _stacksize_np: the guest stack (its top, as on a
@@ -366,52 +367,44 @@ static void t_setschedparam(uint32_t *args, struct hres *r)
 static void t_mach_thread_np(uint32_t *args, struct hres *r) { RET(pthread_mach_thread_np(rec_host(A(0)))); }
 static void t_setname_np(uint32_t *args, struct hres *r) { RET(pthread_setname_np(G2H(A(0)))); }
 
-// guest/rtfast.c reads the stack map through this word
-static void init_stack_map(g32 a) { *(g32 *)G2H(a) = cpu_stack_map(); }
+// Keys. i386 code may read and write a key's slot inline at %gs:4*key, and the
+// host's thread data is what %gs reaches, with 8-byte slots. So a guest key is
+// twice a real host key: 4*key is then the low word of that host slot, and
+// inline code, guest/rtfast.c and these functions all use the same word. (A key
+// numbered from 1 would overwrite the host's pthread_self, which is in slot 0.)
+// Values are 32 bits, stored zero-extended. The design is PipeKnight's.
+enum { KEY_LIMIT = 2048 };		// guest/rtfast.c has the same limit
+static _Atomic uint8_t *guest_keys;	// in guest memory: 1 for each key the guest holds
+static pthread_key_t identity_key;	// its slot holds the guest's pthread_self record
+static void publish_self(void) { pthread_setspecific(identity_key, (void *)(uintptr_t)self_rec); }	// guest/rtfast.c reads it there
+static void init_guest_keys(g32 a) { *(g32 *)G2H(a) = H2G(guest_keys); }
+static void init_identity_offset(g32 a) { *(uint32_t *)G2H(a) = (uint32_t)(identity_key * sizeof(void *)); }
+static int valid_key(uint32_t k) { return k < KEY_LIMIT && atomic_load_explicit(&guest_keys[k], memory_order_acquire); }
 
-// Keys. Keys 1 to TB_SLOTS-1 are slots in the thread block (struct tblock),
-// which guest code reads and writes without a host call (guest/rtfast.c);
-// these functions use the same slots, so both always agree. Past those, a
-// guest key is a host key plus TB_SLOTS. Values are 32 bits. No destructors.
-static pthread_mutex_t keys_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint8_t key_used[TB_SLOTS];
 static void t_key_create(uint32_t *args, struct hres *r)
 {
-	uint32_t k = 0;
-	pthread_mutex_lock(&keys_lock);
-	for (uint32_t i = 1; i < TB_SLOTS && !k; i++) if (!key_used[i]) { key_used[i] = 1; k = i; }
-	pthread_mutex_unlock(&keys_lock);
-	if (k) cpu_clear_key_slot(k);
-	else {
-		pthread_key_t hk;
-		int rc = pthread_key_create(&hk, NULL);	// TODO: guest destructors
-		if (rc) { RET(rc); return; }
-		k = (uint32_t)hk + TB_SLOTS;
-	}
+	pthread_key_t hk;
+	int rc = pthread_key_create(&hk, NULL);	// TODO: guest destructors
+	if (rc) { RET(rc); return; }
+	uint32_t k = (uint32_t)hk * 2;
+	if (k >= KEY_LIMIT) { pthread_key_delete(hk); RET(EAGAIN); return; }
+	atomic_store_explicit(&guest_keys[k], 1, memory_order_release);
 	*(uint32_t *)G2H(A(0)) = k;
 	RET(0);
 }
 static void t_key_delete(uint32_t *args, struct hres *r)
 {
 	uint32_t k = A(0);
-	if (k >= TB_SLOTS) { RET(pthread_key_delete(k - TB_SLOTS)); return; }
-	pthread_mutex_lock(&keys_lock);
-	int ok = k && key_used[k];
-	key_used[k] = 0;
-	pthread_mutex_unlock(&keys_lock);
-	RET(ok ? 0 : EINVAL);
+	if (k >= KEY_LIMIT || !atomic_exchange(&guest_keys[k], 0)) { RET(EINVAL); return; }
+	RET(pthread_key_delete(k / 2));		// the host clears the slot in every thread
 }
 static void t_getspecific(uint32_t *args, struct hres *r)
 {
-	uint32_t k = A(0);
-	if (k < TB_SLOTS) RET(((struct tblock *)G2H(cpu_thread_block()))->slot[k]);
-	else RET((uint32_t)(uintptr_t)pthread_getspecific(k - TB_SLOTS));
+	RET(valid_key(A(0)) ? (uint32_t)(uintptr_t)pthread_getspecific(A(0) / 2) : 0);
 }
 static void t_setspecific(uint32_t *args, struct hres *r)
 {
-	uint32_t k = A(0);
-	if (k < TB_SLOTS) { ((struct tblock *)G2H(cpu_thread_block()))->slot[k] = A(1); RET(0); }
-	else RET(pthread_setspecific(k - TB_SLOTS, (void *)(uintptr_t)A(1)));
+	RET(valid_key(A(0)) ? pthread_setspecific(A(0) / 2, (void *)(uintptr_t)A(1)) : EINVAL);
 }
 
 // rwlocks: i386 pthread_rwlock_t is 128 bytes; host lock pointer at offset 8,
@@ -499,7 +492,7 @@ static struct hfn pth[] = {
 	R("_pthread_key_create", t_key_create), R("_pthread_key_delete", t_key_delete),
 	R("_pthread_getspecific", t_getspecific), R("_pthread_setspecific", t_setspecific),
 	// the host versions, for guest/rtfast.c when it cannot answer by itself
-	D("_mac32_stack_map", 4, init_stack_map),
+	D("_mac32_identity_offset", 4, init_identity_offset), D("_mac32_guest_keys", 4, init_guest_keys),
 	R("_mac32_host_pthread_self", t_self), R("_mac32_host_pthread_equal", t_equal),
 	R("_mac32_host_pthread_getspecific", t_getspecific), R("_mac32_host_pthread_setspecific", t_setspecific),
 	R("_pthread_once", t_once),
@@ -510,4 +503,9 @@ static struct hfn pth[] = {
 	R("_pthread_yield_np", t_yield), R("_sched_yield", t_yield),
 };
 
-void thunks_pthread_init(void) { REGISTER(pth); }
+void thunks_pthread_init(void)
+{
+	if (pthread_key_create(&identity_key, NULL)) die("no host key for the thread identity");
+	guest_keys = G2H(gcalloc(KEY_LIMIT, 1));
+	REGISTER(pth);
+}
