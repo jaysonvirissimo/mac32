@@ -222,18 +222,21 @@ int unresolved_count;
 // System calls that do almost nothing on the host bind to 32-bit versions in
 // libmac32rt.dylib (guest/rtfast.c, exported as _mac32_guest<name>), so the
 // program pays no mode switch for them. MAC32_HOSTCALLS=1 binds them to the
-// host as before: for comparison, or if a program misbehaves.
+// host as before: for comparison, or if a program misbehaves. MAC32_HOST_LOCKS=1
+// does that for the OpenGL context lock only.
 struct image *guest_rt_image;		// set by load_runtime (main.c)
 static const char *const guest_first[] = {
 	"_pthread_self", "_pthread_equal", "_pthread_getspecific", "_pthread_setspecific",
 	"_memcmp", "_memcpy", "_memmove", "_memset", "_bzero", "___bzero",
-	"___memcpy_chk", "___memmove_chk", "___memset_chk",
+	"___memcpy_chk", "___memmove_chk", "___memset_chk", "_CGLLockContext", "_CGLUnlockContext",
 };
 static g32 guest_preferred(const char *name)
 {
 	static int off = -1;
 	if (off < 0) { const char *e = getenv("MAC32_HOSTCALLS"); off = e && *e == '1'; }
-	if (off || !guest_rt_image) return 0;
+	static int host_locks = -1;
+	if (host_locks < 0) { const char *e = getenv("MAC32_HOST_LOCKS"); host_locks = e && *e == '1'; }
+	if (off || !guest_rt_image || (host_locks && !strncmp(name, "_CGL", 4))) return 0;
 	char base[64];
 	const char *d = strchr(name, '$');		// $UNIX2003 and the like, as in host_lookup
 	snprintf(base, sizeof base, "%.*s", d ? (int)(d - name) : (int)strlen(name), name);

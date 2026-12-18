@@ -10,7 +10,8 @@ exports:
                    _memcpy, _memmove, _strlen, _memcmp, _mac32_exc_top,
                    _mac32_exc_set_top, _objc_msgSend, _CGRectIntegral,
                    _CGRectGetMaxX, _CGAffineTransformMakeScale, _CGPointApplyAffineTransform,
-                   _mac32_identity_offset, _mac32_guest_keys, _mac32_host_pthread_self,
+                   _mac32_identity_offset, _mac32_guest_keys, _mac32_lock_offset,
+                   _mac32_host_CGLLockContext, _mac32_host_CGLUnlockContext, _mac32_host_pthread_self,
                    _mac32_host_pthread_getspecific, _mac32_host_pthread_setspecific,
                    _mac32_host___memcpy_chk, _mac32_host___memmove_chk,
                    _mac32_host___memset_chk ]

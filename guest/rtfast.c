@@ -65,6 +65,37 @@ int mac32_guest_pthread_setspecific(unsigned key, const void *value)
 	return mac32_host_pthread_setspecific(key, value);
 }
 
+// ---- the OpenGL context lock ----------------------------------------------------
+// CGLLockContext is a recursive lock, and some programs take it again many
+// times while they hold it (Deus Ex: Human Revolution: 5 of 6 times). Only the
+// outer lock and unlock of a context go to the host. The thread's slot holds
+// the context (low word) and how often this thread has locked it (high word).
+// While it holds one context, locks of another all go to the host.
+// Limits: a program must not undo a nested CGLLockContext with -[NSOpenGLContext
+// unlock], or destroy a context that it has locked.
+extern unsigned mac32_lock_offset;
+int mac32_host_CGLLockContext(unsigned context);
+int mac32_host_CGLUnlockContext(unsigned context);
+
+int mac32_guest_CGLLockContext(unsigned context)
+{
+	unsigned off = mac32_lock_offset, depth = read_slot(off + 4);
+	if (depth && read_slot(off) == context) { write_slot(off + 4, depth + 1); return 0; }
+	int err = mac32_host_CGLLockContext(context);
+	if (!err && !depth) { write_slot(off, context); write_slot(off + 4, 1); }
+	return err;
+}
+
+int mac32_guest_CGLUnlockContext(unsigned context)
+{
+	unsigned off = mac32_lock_offset, depth = read_slot(off + 4);
+	if (!depth || read_slot(off) != context) return mac32_host_CGLUnlockContext(context);
+	if (depth > 1) { write_slot(off + 4, depth - 1); return 0; }
+	int err = mac32_host_CGLUnlockContext(context);
+	if (!err) { write_slot(off, 0); write_slot(off + 4, 0); }
+	return err;
+}
+
 // ---- memory ----------------------------------------------------------------------
 // 16-byte SSE2 loads and stores (every Intel Mac has SSE2). rep movsb is slow
 // under Rosetta (about 0.4 ns a byte), so it is not used. Measured against the

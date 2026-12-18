@@ -775,6 +775,7 @@ static struct hfn apple[] = {
 	G("_CGLGetShareGroup", CGLGetShareGroup, "o:o"),
 	G("_CGLLockContext", CGLLockContext, "i:o"),
 	G("_CGLUnlockContext", CGLUnlockContext, "i:o"),
+	G("_mac32_host_CGLLockContext", CGLLockContext, "i:o"), G("_mac32_host_CGLUnlockContext", CGLUnlockContext, "i:o"),	// for guest/rtfast.c
 };
 
 void thunks_apple_init(void) { REGISTER(apple); }
