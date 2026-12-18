@@ -219,6 +219,33 @@ const char *macho_addr_name(g32 a, g32 *off)
 // ---- resolving imports ----------------------------------------------------
 int unresolved_count;
 
+// System calls that do almost nothing on the host bind to 32-bit versions in
+// libmac32rt.dylib (guest/rtfast.c, exported as _mac32_guest<name>), so the
+// program pays no mode switch for them. MAC32_HOSTCALLS=1 binds them to the
+// host as before: for comparison, or if a program misbehaves.
+struct image *guest_rt_image;		// set by load_runtime (main.c)
+static const char *const guest_first[] = {
+	"_pthread_self", "_pthread_equal", "_pthread_getspecific", "_pthread_setspecific",
+	"_memcmp", "_memcpy", "_memmove", "_memset", "_bzero", "___bzero",
+	"___memcpy_chk", "___memmove_chk", "___memset_chk",
+};
+static g32 guest_preferred(const char *name)
+{
+	static int off = -1;
+	if (off < 0) { const char *e = getenv("MAC32_HOSTCALLS"); off = e && *e == '1'; }
+	if (off || !guest_rt_image) return 0;
+	char base[64];
+	const char *d = strchr(name, '$');		// $UNIX2003 and the like, as in host_lookup
+	snprintf(base, sizeof base, "%.*s", d ? (int)(d - name) : (int)strlen(name), name);
+	for (size_t i = 0; i < sizeof guest_first / sizeof guest_first[0]; i++)
+		if (!strcmp(base, guest_first[i])) {
+			char g[96];
+			snprintf(g, sizeof g, "_mac32_guest%s", base);
+			return macho_sym(guest_rt_image, g);
+		}
+	return 0;
+}
+
 static g32 resolve(struct image *img, int ord, const char *name, int weak)
 {
 	// host overrides ("!name") win over every guest library: used to switch
@@ -231,7 +258,9 @@ static g32 resolve(struct image *img, int ord, const char *name, int weak)
 		return a;
 	}
 	if (!(img->mh->flags & MH_TWOLEVEL) || ord == DYNAMIC_LOOKUP_ORDINAL || ord == -2) {
-		a = macho_find_any(name);
+		for (struct image *i = images; i && !a; i = i->next) a = macho_sym(i, name);	// the program's own first
+		if (!a) a = guest_preferred(name);
+		if (!a) a = host_lookup(name);
 	} else if (ord == SELF_LIBRARY_ORDINAL) {
 		a = macho_sym(img, name);
 	} else if (ord == EXECUTABLE_ORDINAL || ord == -1) {
@@ -239,7 +268,7 @@ static g32 resolve(struct image *img, int ord, const char *name, int weak)
 	} else if (ord - 1 < img->ndeps) {
 		struct image *d = img->dep[ord - 1];
 		if (d) a = sym_in_tree(d, name);
-		else if (img->depsys[ord - 1]) a = host_lookup(name);
+		else if (img->depsys[ord - 1] && !(a = guest_preferred(name))) a = host_lookup(name);
 		if (!a) a = macho_find_any(name);	// moved symbols, our runtime libs
 	}
 	// a guest library that lost an export the game still imports (newer

@@ -1,0 +1,138 @@
+// 32-bit versions of system calls that do almost nothing on the host. A host
+// call costs two mode switches under Rosetta (about 110 ns); these run in
+// guest code instead. The loader binds a program's imports of these names
+// here (guest_preferred in src/macho.c; MAC32_HOSTCALLS=1 turns that off).
+// Each falls back to the host version (_mac32_host_...) when it cannot
+// answer by itself.
+
+typedef unsigned long size_t;
+
+// ---- threads -------------------------------------------------------------------
+// The thread block of the current thread (struct tblock in src/mac32.h): found
+// from %esp through the stack map, one entry per 4 KB page of guest space. 0
+// when this stack is not one mac32 made (then the host answers).
+#define TB_SLOTS 256
+struct tblock { unsigned self, nslots; unsigned slot[TB_SLOTS]; };
+extern unsigned *mac32_stack_map;
+
+static inline struct tblock *block(void)
+{
+	unsigned esp;
+	__asm__ volatile("movl %%esp, %0" : "=r"(esp));
+	return (struct tblock *)mac32_stack_map[esp >> 12];
+}
+
+unsigned mac32_host_pthread_self(void);
+void *mac32_host_pthread_getspecific(unsigned key);
+int mac32_host_pthread_setspecific(unsigned key, const void *value);
+
+unsigned mac32_guest_pthread_self(void)
+{
+	struct tblock *b = block();
+	return b && b->self ? b->self : mac32_host_pthread_self();
+}
+
+// a pthread_t is a guest thread record whose first 8 bytes are the host thread
+int mac32_guest_pthread_equal(unsigned a, unsigned b)
+{
+	if (a == b) return 1;
+	if (!a || !b) return 0;
+	return *(const unsigned long long *)a == *(const unsigned long long *)b;
+}
+
+void *mac32_guest_pthread_getspecific(unsigned key)
+{
+	struct tblock *b;
+	if (key < TB_SLOTS && (b = block())) return (void *)b->slot[key];
+	return mac32_host_pthread_getspecific(key);
+}
+
+int mac32_guest_pthread_setspecific(unsigned key, const void *value)
+{
+	struct tblock *b;
+	if (key < TB_SLOTS && (b = block())) {
+		b->slot[key] = (unsigned)value;
+		return 0;
+	}
+	return mac32_host_pthread_setspecific(key, value);
+}
+
+// ---- memory ----------------------------------------------------------------------
+// 16-byte SSE2 loads and stores (every Intel Mac has SSE2). rep movsb is slow
+// under Rosetta (about 0.4 ns a byte), so it is not used. Measured against the
+// host versions from 16 bytes to 8 MB, these are faster at every size, so no
+// size goes to the host.
+// -fno-builtin keeps the compiler from turning these loops into calls to
+// themselves.
+#include <emmintrin.h>
+typedef unsigned __attribute__((may_alias, aligned(1))) word;
+typedef unsigned char u8;
+
+static inline void copy_up(u8 *d, const u8 *s, size_t n)
+{
+	for (; n >= 16; d += 16, s += 16, n -= 16)
+		_mm_storeu_si128((__m128i *)d, _mm_loadu_si128((const __m128i *)s));
+	for (; n >= 4; d += 4, s += 4, n -= 4) *(word *)d = *(const word *)s;
+	for (; n; n--) *d++ = *s++;
+}
+
+void *mac32_guest_memcpy(void *d, const void *s, size_t n)
+{
+	copy_up(d, s, n);
+	return d;
+}
+
+void *mac32_guest_memmove(void *d, const void *s, size_t n)
+{
+	u8 *dp = d;
+	const u8 *sp = s;
+	if (dp <= sp || dp >= sp + n) { copy_up(dp, sp, n); return d; }	// forward is safe
+	dp += n; sp += n;					// d above s, overlapping: from the end
+	for (; n >= 16; n -= 16) { dp -= 16; sp -= 16; _mm_storeu_si128((__m128i *)dp, _mm_loadu_si128((const __m128i *)sp)); }
+	for (; n; n--) *--dp = *--sp;
+	return d;
+}
+
+void *mac32_guest_memset(void *d, int c, size_t n)
+{
+	u8 *p = d;
+	__m128i v = _mm_set1_epi8((char)c);
+	for (; n >= 16; p += 16, n -= 16) _mm_storeu_si128((__m128i *)p, v);
+	for (; n; n--) *p++ = (u8)c;
+	return d;
+}
+
+void mac32_guest_bzero(void *d, size_t n) { mac32_guest_memset(d, 0, n); }
+void mac32_guest___bzero(void *d, size_t n) { mac32_guest_memset(d, 0, n); }
+
+int mac32_guest_memcmp(const void *a, const void *b, size_t n)
+{
+	const u8 *p = a, *q = b;
+	for (; n >= 16; p += 16, q += 16, n -= 16) {
+		unsigned m = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)p),
+									_mm_loadu_si128((const __m128i *)q)));
+		if (m != 0xffff) { unsigned i = (unsigned)__builtin_ctz(~m); return p[i] - q[i]; }
+	}
+	for (; n; p++, q++, n--)
+		if (*p != *q) return *p - *q;
+	return 0;
+}
+
+// the checked versions: a size past the destination goes to the host, which
+// reports it the same way as before
+void *mac32_host___memcpy_chk(void *d, const void *s, size_t n, size_t dl);
+void *mac32_host___memmove_chk(void *d, const void *s, size_t n, size_t dl);
+void *mac32_host___memset_chk(void *d, int c, size_t n, size_t dl);
+
+void *mac32_guest___memcpy_chk(void *d, const void *s, size_t n, size_t dl)
+{
+	return n > dl ? mac32_host___memcpy_chk(d, s, n, dl) : mac32_guest_memcpy(d, s, n);
+}
+void *mac32_guest___memmove_chk(void *d, const void *s, size_t n, size_t dl)
+{
+	return n > dl ? mac32_host___memmove_chk(d, s, n, dl) : mac32_guest_memmove(d, s, n);
+}
+void *mac32_guest___memset_chk(void *d, int c, size_t n, size_t dl)
+{
+	return n > dl ? mac32_host___memset_chk(d, c, n, dl) : mac32_guest_memset(d, c, n);
+}

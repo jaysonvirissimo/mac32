@@ -125,7 +125,8 @@ static void load_runtime(void)
 	char *slash = strrchr(exe, '/');
 	*slash = 0;
 	snprintf(rt, sizeof rt, "%s/guest/libmac32rt.dylib", exe);
-	if (!macho_load(rt)) die("cannot load %s (run make)", rt);
+	extern struct image *guest_rt_image;
+	if (!(guest_rt_image = macho_load(rt))) die("cannot load %s (run make)", rt);
 	snprintf(rt, sizeof rt, "%s/guest/libmac32cxx.dylib", exe);	// C++ exceptions + RTTI
 	if (!macho_load(rt)) die("cannot load %s (run make)", rt);
 	snprintf(rt, sizeof rt, "%s/guest/libmac32cxx2.dylib", exe);	// LLVM libc++ (/usr/lib/libc++.1.dylib)
