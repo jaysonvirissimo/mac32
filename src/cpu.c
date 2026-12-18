@@ -29,9 +29,78 @@ static __thread g32 guest_stack_top;
 // each thread's guest stack goes back when the thread ends (GCD retires
 // idle worker threads all the time, and each one that ran guest code has one)
 static pthread_key_t stack_key;
+// ---- thread blocks and the stack map ------------------------------------------
+// Each guest stack has a thread block in the page above it: the thread's
+// pthread_self record and its key slots (struct tblock in mac32.h). The stack
+// map has one entry per 4 KB page of guest space; the pages of a guest stack
+// hold the address of its thread block, all others 0. Guest code
+// (guest/rtfast.c) finds its block from %esp with one load, with no host call.
+static g32 stack_map;			// LOW_END >> 12 entries
+static pthread_mutex_t blocks_lock = PTHREAD_MUTEX_INITIALIZER;
+static g32 *blocks;			// live thread blocks, for clearing a reused key
+static uint32_t nblocks, cap_blocks;
+static __thread g32 own_block;
+
+static void make_stack_map(void) { stack_map = low_pages((LOW_END >> 12) * 4, PROT_READ | PROT_WRITE); }
+g32 cpu_stack_map(void)
+{
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	pthread_once(&once, make_stack_map);
+	return stack_map;
+}
+
+static void map_range(g32 lo, uint32_t len, g32 block)
+{
+	uint32_t *m = G2H(cpu_stack_map());
+	for (uint32_t p = lo >> 12; p < (lo + len + 0xfff) >> 12; p++) m[p] = block;
+}
+
+static void block_list(g32 b, int add)
+{
+	pthread_mutex_lock(&blocks_lock);
+	if (add) {
+		if (nblocks == cap_blocks) {
+			cap_blocks = cap_blocks ? cap_blocks * 2 : 64;
+			blocks = realloc(blocks, cap_blocks * sizeof *blocks);
+		}
+		blocks[nblocks++] = b;
+	} else {
+		for (uint32_t i = 0; i < nblocks; i++)
+			if (blocks[i] == b) { blocks[i] = blocks[--nblocks]; break; }
+	}
+	pthread_mutex_unlock(&blocks_lock);
+}
+
+// this thread's block; a thread with no guest stack gets one that no stack maps
+g32 cpu_thread_block(void)
+{
+	if (!own_block) {
+		own_block = gcalloc(1, sizeof(struct tblock));
+		block_list(own_block, 1);
+	}
+	return own_block;
+}
+
+// a key slot is being handed out again: it reads NULL in every thread
+void cpu_clear_key_slot(uint32_t slot)
+{
+	pthread_mutex_lock(&blocks_lock);
+	for (uint32_t i = 0; i < nblocks; i++) ((struct tblock *)G2H(blocks[i]))->slot[slot] = 0;
+	pthread_mutex_unlock(&blocks_lock);
+}
+
 static void free_stack(void *base)
 {
-	low_free((g32)(uintptr_t)base);
+	g32 b = (g32)(uintptr_t)base;
+	uint32_t len = low_block_len(b);
+	// the thread block is the stack's last page. Found from the stack, not from
+	// own_block: __thread variables may already read 0 in a key destructor.
+	if (len) {
+		map_range(b, len, 0);
+		block_list(b + len - 0x1000, 0);
+	}
+	own_block = 0;
+	low_free(b);
 	guest_stack_top = 0;	// a guest key destructor that runs later gets a new one
 }
 
@@ -172,9 +241,19 @@ static void alt_stack(void)
 void cpu_thread_init(uint32_t stack_size)
 {
 	alt_stack();
-	g32 base = low_pages(stack_size, PROT_READ | PROT_WRITE);
-	guest_stack_top = base + stack_size - 64;
-	pthread_setspecific(stack_key, (void *)(uintptr_t)base);
+stack_size = (stack_size + 0xfff) & ~0xfffu;
+g32 base = low_pages(stack_size + 0x1000, PROT_READ | PROT_WRITE);	// + the thread block
+guest_stack_top = base + stack_size - 64;
+pthread_setspecific(stack_key, (void *)(uintptr_t)base);
+g32 old = own_block, b = base + stack_size;
+if (old) {						// keep what the thread had (a standalone block)
+	memcpy(G2H(b), G2H(old), sizeof(struct tblock));
+	block_list(old, 0);
+	gfree(old);
+}
+own_block = b;
+block_list(b, 1);
+map_range(base, stack_size + 0x1000, b);
 }
 
 // This thread's guest stack: its lowest address and its size (0 if it has none)

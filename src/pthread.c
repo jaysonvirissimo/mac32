@@ -198,6 +198,7 @@ static void *thread_main(void *p)
 	if (s.go) dispatch_semaphore_wait(s.go, DISPATCH_TIME_FOREVER);
 	cpu_thread_init(s.stack);
 	self_rec = s.rec;
+	if (self_rec) ((struct tblock *)G2H(cpu_thread_block()))->self = self_rec;
 	if (self_rec) { struct gthread *t = G2H(self_rec); cpu_stack_bounds(&t->stack_base, &t->stack_size); }
 	jmp_buf jb;
 	uint64_t tsd = cpu_tsd_get();
@@ -321,6 +322,7 @@ static void t_self(uint32_t *args, struct hres *r)
 {
 	(void)args;
 	if (!self_rec) self_rec = thread_record(pthread_self());
+	((struct tblock *)G2H(cpu_thread_block()))->self = self_rec;	// guest/rtfast.c reads it there
 	RET(self_rec);
 }
 // pthread_get_stackaddr_np / _stacksize_np: the guest stack (its top, as on a
@@ -364,17 +366,53 @@ static void t_setschedparam(uint32_t *args, struct hres *r)
 static void t_mach_thread_np(uint32_t *args, struct hres *r) { RET(pthread_mach_thread_np(rec_host(A(0)))); }
 static void t_setname_np(uint32_t *args, struct hres *r) { RET(pthread_setname_np(G2H(A(0)))); }
 
-// keys: guest values are 32 bits, stored zero-extended
+// guest/rtfast.c reads the stack map through this word
+static void init_stack_map(g32 a) { *(g32 *)G2H(a) = cpu_stack_map(); }
+
+// Keys. Keys 1 to TB_SLOTS-1 are slots in the thread block (struct tblock),
+// which guest code reads and writes without a host call (guest/rtfast.c);
+// these functions use the same slots, so both always agree. Past those, a
+// guest key is a host key plus TB_SLOTS. Values are 32 bits. No destructors.
+static pthread_mutex_t keys_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t key_used[TB_SLOTS];
 static void t_key_create(uint32_t *args, struct hres *r)
 {
-	pthread_key_t k;
-	int rc = pthread_key_create(&k, NULL);	// TODO: guest destructors
-	if (!rc) *(uint32_t *)G2H(A(0)) = (uint32_t)k;
-	RET(rc);
+	uint32_t k = 0;
+	pthread_mutex_lock(&keys_lock);
+	for (uint32_t i = 1; i < TB_SLOTS && !k; i++) if (!key_used[i]) { key_used[i] = 1; k = i; }
+	pthread_mutex_unlock(&keys_lock);
+	if (k) cpu_clear_key_slot(k);
+	else {
+		pthread_key_t hk;
+		int rc = pthread_key_create(&hk, NULL);	// TODO: guest destructors
+		if (rc) { RET(rc); return; }
+		k = (uint32_t)hk + TB_SLOTS;
+	}
+	*(uint32_t *)G2H(A(0)) = k;
+	RET(0);
 }
-static void t_key_delete(uint32_t *args, struct hres *r) { RET(pthread_key_delete(A(0))); }
-static void t_getspecific(uint32_t *args, struct hres *r) { RET((uint32_t)(uintptr_t)pthread_getspecific(A(0))); }
-static void t_setspecific(uint32_t *args, struct hres *r) { RET(pthread_setspecific(A(0), (void *)(uintptr_t)A(1))); }
+static void t_key_delete(uint32_t *args, struct hres *r)
+{
+	uint32_t k = A(0);
+	if (k >= TB_SLOTS) { RET(pthread_key_delete(k - TB_SLOTS)); return; }
+	pthread_mutex_lock(&keys_lock);
+	int ok = k && key_used[k];
+	key_used[k] = 0;
+	pthread_mutex_unlock(&keys_lock);
+	RET(ok ? 0 : EINVAL);
+}
+static void t_getspecific(uint32_t *args, struct hres *r)
+{
+	uint32_t k = A(0);
+	if (k < TB_SLOTS) RET(((struct tblock *)G2H(cpu_thread_block()))->slot[k]);
+	else RET((uint32_t)(uintptr_t)pthread_getspecific(k - TB_SLOTS));
+}
+static void t_setspecific(uint32_t *args, struct hres *r)
+{
+	uint32_t k = A(0);
+	if (k < TB_SLOTS) { ((struct tblock *)G2H(cpu_thread_block()))->slot[k] = A(1); RET(0); }
+	else RET(pthread_setspecific(k - TB_SLOTS, (void *)(uintptr_t)A(1)));
+}
 
 // rwlocks: i386 pthread_rwlock_t is 128 bytes; host lock pointer at offset 8,
 // made on first use (PTHREAD_RWLOCK_INITIALIZER is just a signature)
@@ -460,6 +498,10 @@ static struct hfn pth[] = {
 	R("_pthread_mach_thread_np", t_mach_thread_np), R("_pthread_setname_np", t_setname_np),
 	R("_pthread_key_create", t_key_create), R("_pthread_key_delete", t_key_delete),
 	R("_pthread_getspecific", t_getspecific), R("_pthread_setspecific", t_setspecific),
+	// the host versions, for guest/rtfast.c when it cannot answer by itself
+	D("_mac32_stack_map", 4, init_stack_map),
+	R("_mac32_host_pthread_self", t_self), R("_mac32_host_pthread_equal", t_equal),
+	R("_mac32_host_pthread_getspecific", t_getspecific), R("_mac32_host_pthread_setspecific", t_setspecific),
 	R("_pthread_once", t_once),
 	R("_pthread_rwlock_init", t_rw_init), R("_pthread_rwlock_destroy", t_rw_destroy),
 	R("_pthread_rwlock_rdlock", t_rw_rdlock), R("_pthread_rwlock_wrlock", t_rw_wrlock),
