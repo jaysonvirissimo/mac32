@@ -13,6 +13,7 @@
 #include <stdatomic.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
+#include <OpenGL/OpenGL.h>
 
 #define OUR_MUTEX_SIG 0x4d334d58	// "XM3M"
 #define OUR_COND_SIG  0x4d334358
@@ -381,6 +382,16 @@ static void publish_self(void) { pthread_setspecific(identity_key, (void *)(uint
 static void init_guest_keys(g32 a) { *(g32 *)G2H(a) = H2G(guest_keys); }
 static void init_identity_offset(g32 a) { *(uint32_t *)G2H(a) = (uint32_t)(identity_key * sizeof(void *)); }
 static void init_lock_offset(g32 a) { *(uint32_t *)G2H(a) = (uint32_t)(lock_key * sizeof(void *)); }
+// The host has only the outer one of the locks that guest/rtfast.c counts. Before
+// an unlock that is not counted there, give the host the others too and end the count.
+void cgl_lock_to_host(CGLContextObj c)
+{
+	uint64_t held = (uint64_t)(uintptr_t)pthread_getspecific(lock_key);	// low word the handle, high word the depth
+	if (!held || !c || (g32)held != hobj_wrap(c)) return;
+	pthread_setspecific(lock_key, NULL);
+	for (uint32_t depth = (uint32_t)(held >> 32); depth > 1; depth--)
+		if (CGLLockContext(c)) die("cannot lock an OpenGL context that this thread holds");
+}
 static int valid_key(uint32_t k) { return k < KEY_LIMIT && atomic_load_explicit(&guest_keys[k], memory_order_acquire); }
 
 static void t_key_create(uint32_t *args, struct hres *r)

@@ -66,6 +66,7 @@ const char *hostcall_name(uint32_t idx);
 g32 hobj_wrap(void *h);
 g32 hobj_wrap_block(void *h, uint32_t size, g32 first_word);	// with room for data after the first word
 void *hobj_unwrap(g32 g);
+void hobj_renew(void *h);		// h is a new object: forget the handle of an old one at its address
 g32 guest_cstr(const char *s);	// copy into a recycled guest buffer
 
 // macho.c

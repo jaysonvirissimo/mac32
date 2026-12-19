@@ -448,6 +448,16 @@ g32 hobj_wrap(void *h)
 	return g;
 }
 
+// A new object at the address of a freed one must not get the old handle where
+// something still knows that handle (guest/rtfast.c: the context a thread has locked).
+void hobj_renew(void *h)
+{
+	if (!h) return;
+	pthread_mutex_lock(&lk);
+	if (map_get(&h2g, (uint64_t)(uintptr_t)h)) map_put(&h2g, (uint64_t)(uintptr_t)h, 0);
+	pthread_mutex_unlock(&lk);
+}
+
 // a handle whose first word is chosen by the caller (e.g. a C++ vtable pointer)
 g32 hobj_wrap_block(void *h, uint32_t size, g32 first_word)
 {

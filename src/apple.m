@@ -9,6 +9,7 @@
 #import <ImageIO/ImageIO.h>
 #import <CFNetwork/CFNetwork.h>
 #import <SystemConfiguration/SystemConfiguration.h>
+#import <objc/runtime.h>
 #include "thunks.h"
 #include <pthread.h>
 
@@ -221,6 +222,7 @@ static void t_CGLCreateContext(uint32_t *args, struct hres *r)
 {
 	CGLContextObj c = NULL;
 	CGLError e = CGLCreateContext(hobj_unwrap(A(0)), hobj_unwrap(A(1)), &c);
+	if (!e) hobj_renew(c);
 	*(g32 *)G2H(A(2)) = hobj_wrap(c);
 	RET(e);
 }
@@ -607,6 +609,28 @@ KEY(kCFProxyTypeKey) KEY(kCFProxyTypeNone) KEY(kCFProxyUsernameKey)
 
 static int w_CGLSetCurrentContext(CGLContextObj c) { if (c) gl_last_context = c; return CGLSetCurrentContext(c); }
 
+// The context lock: guest/rtfast.c counts a thread's nested locks (cgl_lock_to_host in
+// pthread.c). These are the ways around that count: dlsym, and AppKit's own methods,
+// which are replaced so that every caller is covered.
+void cgl_lock_to_host(CGLContextObj c);
+static CGLError w_CGLUnlockContext(CGLContextObj c) { cgl_lock_to_host(c); return CGLUnlockContext(c); }
+static CGLError w_CGLDestroyContext(CGLContextObj c) { cgl_lock_to_host(c); return CGLDestroyContext(c); }	// it may live on: an NSOpenGLContext can hold it
+static void (*appkit_unlock)(id, SEL);
+static void context_unlock(id self, SEL sel) { cgl_lock_to_host([(NSOpenGLContext *)self CGLContextObj]); appkit_unlock(self, sel); }
+static id (*appkit_init_context)(id, SEL, id, id);
+static id context_init(id self, SEL sel, id format, id share)
+{
+	id made = appkit_init_context(self, sel, format, share);
+	if (made) hobj_renew([(NSOpenGLContext *)made CGLContextObj]);
+	return made;
+}
+static void hook_context_methods(void)
+{
+	Class c = [NSOpenGLContext class];
+	appkit_unlock = (void *)method_setImplementation(class_getInstanceMethod(c, @selector(unlock)), (IMP)context_unlock);
+	appkit_init_context = (void *)method_setImplementation(class_getInstanceMethod(c, @selector(initWithFormat:shareContext:)), (IMP)context_init);
+}
+
 static struct hfn apple[] = {
 	// CoreFoundation
 	G("_CFArrayGetCount", w_CFArrayGetCount, "i:o"),
@@ -761,7 +785,7 @@ static struct hfn apple[] = {
 	R("_CGLChoosePixelFormat", t_CGLChoosePixelFormat),
 	R("_CGLCreateContext", t_CGLCreateContext),
 	R("_CGLQueryRendererInfo", t_CGLQueryRendererInfo),
-	G("_CGLDestroyContext", CGLDestroyContext, "i:o"),
+	G("_CGLDestroyContext", w_CGLDestroyContext, "i:o"),
 	G("_CGLDestroyPixelFormat", CGLDestroyPixelFormat, "i:o"),
 	G("_CGLDestroyRendererInfo", CGLDestroyRendererInfo, "i:o"),
 	G("_CGLSetCurrentContext", w_CGLSetCurrentContext, "i:o"),
@@ -774,8 +798,8 @@ static struct hfn apple[] = {
 	G("_CGLFlushDrawable", CGLFlushDrawable, "i:o"), G("_CGLClearDrawable", CGLClearDrawable, "i:o"),
 	G("_CGLGetShareGroup", CGLGetShareGroup, "o:o"),
 	G("_CGLLockContext", CGLLockContext, "i:o"),
-	G("_CGLUnlockContext", CGLUnlockContext, "i:o"),
+	G("_CGLUnlockContext", w_CGLUnlockContext, "i:o"),
 	G("_mac32_host_CGLLockContext", CGLLockContext, "i:o"), G("_mac32_host_CGLUnlockContext", CGLUnlockContext, "i:o"),	// for guest/rtfast.c
 };
 
-void thunks_apple_init(void) { REGISTER(apple); }
+void thunks_apple_init(void) { REGISTER(apple); hook_context_methods(); }

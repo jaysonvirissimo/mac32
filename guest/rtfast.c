@@ -71,8 +71,10 @@ int mac32_guest_pthread_setspecific(unsigned key, const void *value)
 // outer lock and unlock of a context go to the host. The thread's slot holds
 // the context (low word) and how often this thread has locked it (high word).
 // While it holds one context, locks of another all go to the host.
-// Limits: a program must not undo a nested CGLLockContext with -[NSOpenGLContext
-// unlock], or destroy a context that it has locked.
+// An unlock that does not come here (-[NSOpenGLContext unlock], dlsym) first gives
+// the host the full depth (cgl_lock_to_host in src/pthread.c). A new context always
+// has a new handle, so a slot left by a destroyed one never matches it; that thread's
+// locks then all go to the host.
 extern unsigned mac32_lock_offset;
 int mac32_host_CGLLockContext(unsigned context);
 int mac32_host_CGLUnlockContext(unsigned context);
