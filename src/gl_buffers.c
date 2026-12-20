@@ -7,6 +7,7 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include "thunks.h"
@@ -35,7 +36,6 @@ static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
 static unsigned age = 1;	// goes up when a buffer may have changed through a target we do not follow
 static int any_deleted;		// from then on, a name can stand for two buffers
 static int names_from_gl, own_names;	// the program got buffer names from GL; it bound one that it did not get there
-static int client_storage;	// the program once asked GL to use its memory as the texture itself
 
 static int mode(void)
 {
@@ -268,14 +268,12 @@ static void note_unpack(GLenum what, int sure, GLint value)
 static void w_glPixelStorei(GLenum what, GLint value)
 {
 	glPixelStorei(what, value);
-	if (what == GL_UNPACK_CLIENT_STORAGE_APPLE && value) client_storage = 1;
 	// GL refuses other values and keeps the old one
 	note_unpack(what, what == GL_UNPACK_ALIGNMENT ? value == 1 || value == 2 || value == 4 || value == 8 : value >= 0, value);
 }
 static void w_glPixelStoref(GLenum what, GLfloat value)
 {
 	glPixelStoref(what, value);
-	if (what == GL_UNPACK_CLIENT_STORAGE_APPLE && value) client_storage = 1;
 	note_unpack(what, 0, 0);
 }
 static void unpack_state(GLint v[UNPACKS])
@@ -315,6 +313,14 @@ static size_t pixel_bytes(GLenum format, GLenum type)
 	default: return 0;
 	}
 }
+// an upload goes to GL as it is; say why, once for each reason
+static int as_it_is(int reason, const char *why, GLsizei w, GLsizei h, GLenum format, GLenum type)
+{
+	static _Atomic int said;
+	if (verbose && !(atomic_fetch_or(&said, 1 << reason) & 1 << reason))
+		LOG("texture upload not through a pixel buffer: %s (%d x %d, format %#x type %#x)\n", why, w, h, format, type);
+	return 0;
+}
 // 1: the pixels are in our buffer, which is now bound
 static int fill_upload(GLsizei w, GLsizei h, GLenum format, GLenum type, const char *pixels)
 {
@@ -323,18 +329,23 @@ static int fill_upload(GLsizei w, GLsizei h, GLenum format, GLenum type, const c
 	size_t pixel = pixel_bytes(format, type);
 	GLint threaded = 0, v[UNPACKS];
 	CGLContextObj c = CGLGetCurrentContext();
+	if (off || mode() == OFF || !pixels || w <= 0 || h <= 0 || !c || CGLIsEnabled(c, kCGLCEMPEngine, &threaded)) return 0;
+#define AS_IT_IS(reason, why) return as_it_is(reason, why, w, h, format, type)
+	if (!threaded) AS_IT_IS(0, "GL is not multithreaded");
+	if (!pixel || w > 16384 || h > 16384) AS_IT_IS(1, "format or size");
 	// our buffer's name must come from GL, and must not be one that the program picks by itself
-	if (off || mode() == OFF || !pixels || w <= 0 || h <= 0 || w > 16384 || h > 16384 || !pixel || client_storage || !names_from_gl || own_names) return 0;
-	if (!c || CGLIsEnabled(c, kCGLCEMPEngine, &threaded) || !threaded || binding(3)) return 0;
+	if (!names_from_gl) AS_IT_IS(2, "the program has no buffers yet");
+	if (own_names) AS_IT_IS(3, "the program uses buffer names that GL did not make");
+	if (binding(3)) return 0;
 	unpack_state(v);
-	if (v[ALIGNMENT] < 1 || v[ROW_LENGTH] > 1 << 16 || v[SKIP_ROWS] > 1 << 16 || v[SKIP_PIXELS] > 1 << 16) return 0;
+	if (v[ALIGNMENT] < 1 || v[ROW_LENGTH] > 1 << 16 || v[SKIP_ROWS] > 1 << 16 || v[SKIP_PIXELS] > 1 << 16) AS_IT_IS(4, "glPixelStorei values");
 	size_t row = (size_t)(v[ROW_LENGTH] ? v[ROW_LENGTH] : w) * pixel;
 	row = (row + v[ALIGNMENT] - 1) / v[ALIGNMENT] * v[ALIGNMENT];
 	// only what GL reads: the program need not own the memory before and after it
 	size_t start = v[SKIP_ROWS] * row + v[SKIP_PIXELS] * pixel, end = start + (h - 1) * row + w * pixel;
 	// GL wants room for the padding of the last row too
 	size_t size = (v[SKIP_ROWS] + h) * row + v[SKIP_PIXELS] * pixel;
-	if (size > 16 << 20) return 0;
+	if (size > 16 << 20) AS_IT_IS(5, "over 16 MB");
 	os_unfair_lock_lock(&lk);
 	struct context *x = current();
 	GLuint name = x ? x->upload : 0;

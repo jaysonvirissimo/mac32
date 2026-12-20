@@ -27,7 +27,7 @@ extern void glPopClientAttrib(void);
 extern void glGenBuffers(GLsizei, GLuint *);
 extern void glBindBuffer(GLenum, GLuint);
 extern void glBufferData(GLenum, GLsizeiptr, const void *, GLenum);
-extern unsigned char glIsBuffer(GLuint);
+extern void glFinish(void);
 enum { TEX = 0x0DE1, RGBA8 = 0x8058, RGBA = 0x1908, RGB = 0x1907, BGRA = 0x80E1, LUMINANCE = 0x1909, UBYTE = 0x1401, REV8888 = 0x8367, US565 = 0x8363,
 	SWAP = 0x0CF0, ROW_LENGTH = 0x0CF2, SKIP_ROWS = 0x0CF3, SKIP_PIXELS = 0x0CF4, ALIGN = 0x0CF5, CLIENT_STORAGE = 0x85B2, PIXEL_STORE_BIT = 1,
 	UNPACK = 0x88EC, UNPACK_BINDING = 0x88EF, ARRAY = 0x8892, STREAM = 0x88E0, N = 64, PAGE = 4096, ROOM = 64 * PAGE };
@@ -155,8 +155,28 @@ int main(void)
 	glGetTexImage(TEX, 0, RGBA, UBYTE, got);
 	CHECK(got[N * 4] == (u8)(63 * 4 * 3));
 	CHECK(!all());
-	// GL may use the program's memory as the texture: then the calls go through as they are
-	glPixelStorei(CLIENT_STORAGE, 1); glPixelStorei(CLIENT_STORAGE, 0);
+	// GL uses the program's memory as the texture itself: an upload changes both.
+	// In a new context, so that the log shows whether these go through a buffer
+	CHECK(!context(format, 0, &b)); rowlen = 0; store();
+	static u8 other[N * N * 4];
+	for (int same = 0; same < 2; same++) for (int on = 0; on < 2; on++) {
+		GLuint t;
+		u8 *from = same ? room : other;
+		glGenTextures(1, &t); glBindTexture(TEX, t);
+		for (int i = 0; i < N * N * 4; i++) room[i] = (u8)(i * 7 + 1);
+		glPixelStorei(CLIENT_STORAGE, 1);
+		glTexImage2D(TEX, 0, RGBA8, N, N, 0, BGRA, REV8888, room);
+		glPixelStorei(CLIENT_STORAGE, on);
+		for (int i = 0; i < N * N * 4; i++) from[i] = (u8)(i * 11 + same + 2 * on);
+		glTexSubImage2D(TEX, 0, 0, 0, N, N, BGRA, REV8888, from);
+		glGetTexImage(TEX, 0, BGRA, REV8888, got);
+		for (int i = 0; i < N * N * 4; i++) CHECK(got[i] == (u8)(i * 11 + same + 2 * on));
+		glFinish();
+		for (int i = 0; i < N * N * 4; i++) CHECK(room[i] == (u8)(i * 11 + same + 2 * on));
+		glPixelStorei(CLIENT_STORAGE, 0);
+		glTexImage2D(TEX, 0, RGBA8, 1, 1, 0, RGBA, UBYTE, 0);	// GL lets go of the memory
+		glFinish(); CHECK(!glGetError());
+	}
 	CHECK(!all());
 	CHECK(!glGetError());
 	printf("ok\n");
