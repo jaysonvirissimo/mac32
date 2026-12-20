@@ -8,6 +8,7 @@
 #include <string.h>
 #include <pthread.h>
 #include "thunks.h"
+#include "gl_buffers.h"
 
 // OpenGL 3.2 core names that gl.h does not declare (gl3.h cannot be mixed with it)
 extern void *glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access);
@@ -159,9 +160,9 @@ static struct mapping *find_buf(GLuint b)
 }
 static struct mapping *mapping_for(GLenum target, int create)
 {
-	GLint b = 0;
-	glGetIntegerv(binding_of(target), &b);
-	struct mapping *m = find_buf((GLuint)b);
+	GLuint b = 0;
+	if (!gl_bound_buffer(target, &b)) glGetIntegerv(binding_of(target), (GLint *)&b);
+	struct mapping *m = find_buf(b);
 	if (m || !create) return m;
 	if (nmaps == capmaps) {
 		capmaps = capmaps ? capmaps * 2 : 256;
@@ -169,7 +170,7 @@ static struct mapping *mapping_for(GLenum target, int create)
 	}
 	m = &maps[nmaps++];
 	memset(m, 0, sizeof *m);
-	m->buf = (GLuint)b;
+	m->buf = b;
 	return m;
 }
 static void forget_buffers(GLsizei n, const GLuint *names)
@@ -180,6 +181,7 @@ static void forget_buffers(GLsizei n, const GLuint *names)
 		gfree(m->shadow);
 		*m = maps[--nmaps];
 	}
+	gl_buffers_deleted(n, names);
 }
 static void t_glDeleteBuffers(uint32_t *args, struct hres *r)
 {
@@ -219,10 +221,8 @@ static void t_glMapBuffer(uint32_t *args, struct hres *r)
 		return;
 	}
 
-	// Let mapping synchronize with pending draws before querying buffer state.
 	GLint size = 0, flushable = GL_TRUE;
-	glGetBufferParameteriv(A(0), GL_BUFFER_SIZE, &size);
-	glGetBufferParameteriv(A(0), GL_BUFFER_FLUSHING_UNMAP_APPLE, &flushable);
+	gl_buffer_info(A(0), &size, &flushable);
 	RET(shadow_map(A(0), h, 0, (uint32_t)size, A(1) != GL_WRITE_ONLY, A(1) != GL_READ_ONLY, !flushable));
 }
 static void t_glFlushMappedBufferRangeAPPLE(uint32_t *args, struct hres *r)
@@ -300,4 +300,5 @@ static struct hfn gls[] = {
 };
 
 void thunks_gl_gen_init(void);
-void thunks_gl_init(void) { REGISTER(gls); thunks_gl_gen_init(); }
+void thunks_gl_buffers_init(void);
+void thunks_gl_init(void) { REGISTER(gls); thunks_gl_buffers_init(); thunks_gl_gen_init(); }

@@ -24,7 +24,11 @@ SPECIAL = {'glMapBuffer', 'glMapBufferARB', 'glUnmapBuffer', 'glUnmapBufferARB',
            'glMultiDrawElementsBaseVertex', 'glTransformFeedbackVaryings', 'glTransformFeedbackVaryingsEXT',
            'glGetAttachedObjectsARB',
            'glGetPointervEXT', 'glGetTexParameterPointervAPPLE', 'glGetVertexAttribPointervNV',
-           'glDeleteBuffers', 'glDeleteBuffersARB'}
+           'glDeleteBuffers', 'glDeleteBuffersARB',
+           # src/gl_buffers.c
+           'glGenBuffers', 'glGenBuffersARB', 'glBindBuffer', 'glBindBufferARB',
+           'glBufferData', 'glBufferDataARB', 'glBufferParameteriAPPLE', 'glPopClientAttrib',
+           'glBindVertexArray', 'glBindVertexArrayAPPLE', 'glDeleteVertexArrays', 'glDeleteVertexArraysAPPLE'}
 
 def code(t, ret=False):
     t = t.replace('const', '').strip()
