@@ -27,7 +27,23 @@ run: all
 	if [ -x build/gl_buffer_state ]; then \
 		if MAC32_GL_BUFFERS=check "$(ENGINE)" build/gl_buffer_state > build/gl_buffer_state.check.log 2>&1; then echo "pass  gl_buffer_state (checked against GL)"; \
 		else echo "FAIL  gl_buffer_state (checked against GL)"; fail=1; fi; \
+	fi; \
+	if [ -x build/code_check_reuse ]; then \
+		$(MAKE) -s build/CodeCheck.app || fail=1; \
+		for m in 1 0; do \
+			MAC32_CODE_CHECKS=$$m "$(ENGINE)" -v "$$PWD/build/CodeCheck.app" > build/code_check_bundle.$$m.log 2>&1; s=$$?; \
+			n=$$(grep -c "unchanged since a check that passed" build/code_check_bundle.$$m.log); \
+			if [ $$s = 0 ] && [ $$n = $$((m * 5)) ]; then echo "pass  code_check_reuse (signed bundle, MAC32_CODE_CHECKS=$$m)"; \
+			else echo "FAIL  code_check_reuse (signed bundle, MAC32_CODE_CHECKS=$$m: status $$s, $$n passes reused)"; fail=1; fi; \
+		done; \
 	fi; exit $$fail
+
+# a signed bundle around code_check_reuse, with one signed resource
+build/CodeCheck.app: build/code_check_reuse
+	rm -rf $@; mkdir -p $@/Contents/MacOS $@/Contents/Resources
+	cp $< $@/Contents/MacOS/CodeCheck; printf good > $@/Contents/Resources/data.txt
+	printf "%s" "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>CodeCheck</string><key>CFBundleIdentifier</key><string>mac32.test.codecheck</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>" > $@/Contents/Info.plist
+	codesign -s - --force $@
 
 clean:
 	rm -rf build

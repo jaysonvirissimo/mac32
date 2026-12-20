@@ -544,10 +544,11 @@ static OSStatus w_SecCodeCopySelf(uint32_t flags, SecStaticCodeRef *out)
 	CFRelease(url);
 	return status;
 }
+extern OSStatus program_code_check(SecStaticCodeRef, SecCSFlags, SecRequirementRef);	// code_checks.m
 static OSStatus w_SecCodeCheckValidity(CFTypeRef code, uint32_t flags, SecRequirementRef requirement)
 {
 	if (code && CFGetTypeID(code) == SecStaticCodeGetTypeID())
-		return SecStaticCodeCheckValidity((SecStaticCodeRef)code, flags, requirement);
+		return program_code_check((SecStaticCodeRef)code, flags, requirement);
 	return SecCodeCheckValidity((SecCodeRef)code, flags, requirement);
 }
 

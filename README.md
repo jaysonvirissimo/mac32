@@ -149,6 +149,7 @@ trace.
 | `MAC32_JOINLOG=1` | Log thread joins and where a stuck thread waits |
 | `MAC32_HEAPCHECK=1` | Poison freed blocks to catch writes after free |
 | `MAC32_NOPATCH=1` | Turn the game patches off (to tell a loader bug from a patch bug) |
+| `MAC32_CODE_CHECKS=0` | Do every check of the program's code signature while the program waits |
 | `MAC32_STEAMARGS=name` | Log the raw arguments of Steam methods whose names contain this |
 | `MAC32_EXE_AS=path` | Tell the program it was started from this path (used to run a Source game with another game's launcher) |
 
