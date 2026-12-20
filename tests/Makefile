@@ -30,6 +30,14 @@ run: all
 			else echo "FAIL  $$t (checked against GL)"; fail=1; fi; \
 		fi; \
 	done; \
+	if [ -x build/gl_texture_upload ]; then \
+		for m in 1 0; do \
+			MAC32_GL_UPLOADS=$$m "$(ENGINE)" -v build/gl_texture_upload > build/gl_texture_upload.$$m.log 2>&1; s=$$?; \
+			n=$$(grep -c "texture uploads go through" build/gl_texture_upload.$$m.log); \
+			if [ $$s = 0 ] && [ $$n = $$((m * 2)) ]; then echo "pass  gl_texture_upload (MAC32_GL_UPLOADS=$$m)"; \
+			else echo "FAIL  gl_texture_upload (MAC32_GL_UPLOADS=$$m: status $$s, $$n contexts with a buffer)"; fail=1; fi; \
+		done; \
+	fi; \
 	if [ -x build/code_check_reuse ]; then \
 		$(MAKE) -s build/CodeCheck.app || fail=1; \
 		for m in 1 0; do \

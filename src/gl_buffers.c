@@ -7,6 +7,7 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <os/lock.h>
+#include <stdlib.h>
 #include <string.h>
 #include "thunks.h"
 #include "gl_buffers.h"
@@ -21,12 +22,20 @@ struct buffer { struct buffer *next; void *group; GLuint name; unsigned size_kno
 // old one is still bound somewhere (in another context, or in a vertex array object). GL then
 // reports the same name for both, so only the program's own glBindBuffer tells which one it is.
 enum { ASKED = 1, BOUND };
-struct context { struct context *next; CGLContextObj c; void *group; int known[TARGETS]; GLuint name[TARGETS]; };
+enum { ROW_LENGTH, SKIP_ROWS, SKIP_PIXELS, ALIGNMENT, UNPACKS };
+struct context {
+	struct context *next; CGLContextObj c; void *group;
+	int known[TARGETS]; GLuint name[TARGETS];
+	int unpack_known[UNPACKS]; GLint unpack[UNPACKS];	// glPixelStorei
+	GLuint upload;						// our own buffer, see "texture uploads"
+};
 static struct buffer *buffers[BUCKETS];
 static struct context *contexts;
 static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
 static unsigned age = 1;	// goes up when a buffer may have changed through a target we do not follow
 static int any_deleted;		// from then on, a name can stand for two buffers
+static int names_from_gl, own_names;	// the program got buffer names from GL; it bound one that it did not get there
+static int client_storage;	// the program once asked GL to use its memory as the texture itself
 
 static int mode(void)
 {
@@ -163,6 +172,7 @@ static void w_glGenBuffers(GLsizei n, GLuint *names)
 	glGenBuffers(n, names);
 	os_unfair_lock_lock(&lk);
 	struct context *x = current();
+	names_from_gl = 1;
 	for (GLsizei i = 0; x && names && i < n; i++) {
 		struct buffer *b = names[i] ? add(x->group, names[i]) : NULL;
 		if (b) b->size_known = b->flush_known = 0;
@@ -173,11 +183,12 @@ static void w_glBindBuffer(GLenum target, GLuint name)
 {
 	glBindBuffer(target, name);
 	int s = slot(target);
-	if (s < 0 || mode() == OFF) return;
+	if (mode() == OFF) return;
 	os_unfair_lock_lock(&lk);
 	struct context *x = current();
+	if (name && x && !find(x->group, name)) own_names = 1;
 	// a name that GL did not make can be refused: then ask
-	if (x) { x->known[s] = !name || find(x->group, name) ? BOUND : 0; x->name[s] = name; }
+	if (x && s >= 0) { x->known[s] = !name || find(x->group, name) ? BOUND : 0; x->name[s] = name; }
 	os_unfair_lock_unlock(&lk);
 }
 static void w_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage)
@@ -223,13 +234,137 @@ void gl_buffers_deleted(GLsizei n, const GLuint *names)
 	}
 	os_unfair_lock_unlock(&lk);
 }
-static void w_glPopClientAttrib(void) { glPopClientAttrib(); unknown(0, 3); }
+static void w_glPopClientAttrib(void)
+{
+	glPopClientAttrib();
+	unknown(0, 3);
+	os_unfair_lock_lock(&lk);
+	struct context *x = current();
+	if (x) memset(x->unpack_known, 0, sizeof x->unpack_known);
+	os_unfair_lock_unlock(&lk);
+}
 static void w_glBindVertexArray(GLuint a) { glBindVertexArray(a); unknown(0, 1); }
 static void w_glBindVertexArrayAPPLE(GLuint a) { glBindVertexArrayAPPLE(a); unknown(0, 1); }
 static void w_glDeleteVertexArrays(GLsizei n, const GLuint *a) { glDeleteVertexArrays(n, a); unknown(0, 1); }
 static void w_glDeleteVertexArraysAPPLE(GLsizei n, const GLuint *a) { glDeleteVertexArraysAPPLE(n, a); unknown(0, 1); }
 
+// ---- texture uploads ----
+// glTexSubImage2D from the program's memory makes the caller wait until the multithreaded
+// engine's thread has worked through its queue, because GL reads the memory there. From a
+// pixel buffer it does not wait. So copy the pixels to a buffer of our own first. GL takes
+// them with the same glPixelStorei values, so the copy has the same layout.
+// MAC32_GL_UPLOADS=0 passes the call on as it is.
+static const GLenum unpack_names[UNPACKS] = { GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_ALIGNMENT };
+static void note_unpack(GLenum what, int sure, GLint value)
+{
+	for (int i = 0; i < UNPACKS; i++) {
+		if (unpack_names[i] != what) continue;
+		os_unfair_lock_lock(&lk);
+		struct context *x = current();
+		if (x) { x->unpack_known[i] = sure; x->unpack[i] = value; }
+		os_unfair_lock_unlock(&lk);
+	}
+}
+static void w_glPixelStorei(GLenum what, GLint value)
+{
+	glPixelStorei(what, value);
+	if (what == GL_UNPACK_CLIENT_STORAGE_APPLE && value) client_storage = 1;
+	// GL refuses other values and keeps the old one
+	note_unpack(what, what == GL_UNPACK_ALIGNMENT ? value == 1 || value == 2 || value == 4 || value == 8 : value >= 0, value);
+}
+static void w_glPixelStoref(GLenum what, GLfloat value)
+{
+	glPixelStoref(what, value);
+	if (what == GL_UNPACK_CLIENT_STORAGE_APPLE && value) client_storage = 1;
+	note_unpack(what, 0, 0);
+}
+static void unpack_state(GLint v[UNPACKS])
+{
+	int known[UNPACKS] = { 0 };
+	os_unfair_lock_lock(&lk);
+	struct context *x = current();
+	if (x) { memcpy(known, x->unpack_known, sizeof known); memcpy(v, x->unpack, sizeof x->unpack); }
+	os_unfair_lock_unlock(&lk);
+	for (int i = 0; i < UNPACKS; i++) {
+		if (known[i]) continue;
+		v[i] = 0;
+		glGetIntegerv(unpack_names[i], &v[i]);
+		note_unpack(unpack_names[i], 1, v[i]);
+	}
+}
+// bytes of one pixel in the program's memory; 0 for what is not handled here
+static size_t pixel_bytes(GLenum format, GLenum type)
+{
+	size_t n;
+	switch (format) {
+	case GL_RED: case GL_GREEN: case GL_BLUE: case GL_ALPHA: case GL_LUMINANCE: n = 1; break;
+	case GL_LUMINANCE_ALPHA: case 0x8227 /* GL_RG */: n = 2; break;
+	case GL_RGB: case GL_BGR: n = 3; break;
+	case GL_RGBA: case GL_BGRA: n = 4; break;
+	default: return 0;
+	}
+	switch (type) {
+	case GL_UNSIGNED_BYTE: case GL_BYTE: return n;
+	case GL_UNSIGNED_SHORT: case GL_SHORT: case GL_HALF_FLOAT_ARB: return n * 2;
+	case GL_UNSIGNED_INT: case GL_INT: case GL_FLOAT: return n * 4;
+	case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_5_6_5_REV: return n == 3 ? 2 : 0;
+	case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_4_4_4_4_REV:
+	case GL_UNSIGNED_SHORT_5_5_5_1: case GL_UNSIGNED_SHORT_1_5_5_5_REV: return n == 4 ? 2 : 0;
+	case GL_UNSIGNED_INT_8_8_8_8: case GL_UNSIGNED_INT_8_8_8_8_REV:
+	case GL_UNSIGNED_INT_10_10_10_2: case GL_UNSIGNED_INT_2_10_10_10_REV: return n == 4 ? 4 : 0;
+	default: return 0;
+	}
+}
+// 1: the pixels are in our buffer, which is now bound
+static int fill_upload(GLsizei w, GLsizei h, GLenum format, GLenum type, const char *pixels)
+{
+	static int off = -1;
+	if (off < 0) { const char *e = getenv("MAC32_GL_UPLOADS"); off = e && !strcmp(e, "0"); }
+	size_t pixel = pixel_bytes(format, type);
+	GLint threaded = 0, v[UNPACKS];
+	CGLContextObj c = CGLGetCurrentContext();
+	// our buffer's name must come from GL, and must not be one that the program picks by itself
+	if (off || mode() == OFF || !pixels || w <= 0 || h <= 0 || w > 16384 || h > 16384 || !pixel || client_storage || !names_from_gl || own_names) return 0;
+	if (!c || CGLIsEnabled(c, kCGLCEMPEngine, &threaded) || !threaded || binding(3)) return 0;
+	unpack_state(v);
+	if (v[ALIGNMENT] < 1 || v[ROW_LENGTH] > 1 << 16 || v[SKIP_ROWS] > 1 << 16 || v[SKIP_PIXELS] > 1 << 16) return 0;
+	size_t row = (size_t)(v[ROW_LENGTH] ? v[ROW_LENGTH] : w) * pixel;
+	row = (row + v[ALIGNMENT] - 1) / v[ALIGNMENT] * v[ALIGNMENT];
+	// only what GL reads: the program need not own the memory before and after it
+	size_t start = v[SKIP_ROWS] * row + v[SKIP_PIXELS] * pixel, end = start + (h - 1) * row + w * pixel;
+	// GL wants room for the padding of the last row too
+	size_t size = (v[SKIP_ROWS] + h) * row + v[SKIP_PIXELS] * pixel;
+	if (size > 16 << 20) return 0;
+	os_unfair_lock_lock(&lk);
+	struct context *x = current();
+	GLuint name = x ? x->upload : 0;
+	os_unfair_lock_unlock(&lk);
+	if (!name) {
+		glGenBuffers(1, &name);
+		os_unfair_lock_lock(&lk);
+		if ((x = current())) x->upload = name;
+		os_unfair_lock_unlock(&lk);
+		if (!x || !name) return 0;
+		LOG("texture uploads go through pixel buffer %u (first: %d x %d, format %#x type %#x)\n", name, w, h, format, type);
+	}
+	glBindBuffer(GL_PIXEL_UNPACK_BUFFER, name);
+	glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)size, NULL, GL_STREAM_DRAW);	// new storage: GL may still read the old one
+	char *to = glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
+	if (to) memcpy(to + start, pixels + start, end - start);
+	if (to && glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) return 1;
+	glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+	return 0;
+}
+static void w_glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void *pixels)
+{
+	int ours = fill_upload(w, h, format, type, pixels);
+	glTexSubImage2D(target, level, x, y, w, h, format, type, ours ? NULL : pixels);
+	if (ours) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+}
+
 static struct hfn fns[] = {
+	G("_glTexSubImage2D", w_glTexSubImage2D, "v:uiiiiiuup"),
+	G("_glPixelStorei", w_glPixelStorei, "v:ui"), G("_glPixelStoref", w_glPixelStoref, "v:uf"),
 	G("_glGenBuffers", w_glGenBuffers, "v:ip"), G("_glGenBuffersARB", w_glGenBuffers, "v:ip"),
 	G("_glBindBuffer", w_glBindBuffer, "v:uu"), G("_glBindBufferARB", w_glBindBuffer, "v:uu"),
 	G("_glBufferData", w_glBufferData, "v:uipu"), G("_glBufferDataARB", w_glBufferData, "v:uipu"),
