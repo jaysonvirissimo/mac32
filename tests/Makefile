@@ -24,10 +24,12 @@ run: all
 		if [ $$s = 0 ]; then echo "pass  $$t"; \
 		else echo "FAIL  $$t (status $$s, see tests/build/$$t.log)"; fail=1; fi; \
 	done; \
-	if [ -x build/gl_buffer_state ]; then \
-		if MAC32_GL_BUFFERS=check "$(ENGINE)" build/gl_buffer_state > build/gl_buffer_state.check.log 2>&1; then echo "pass  gl_buffer_state (checked against GL)"; \
-		else echo "FAIL  gl_buffer_state (checked against GL)"; fail=1; fi; \
-	fi; \
+	for t in gl_buffer_state gl_buffer_identity; do \
+		if [ -x build/$$t ]; then \
+			if MAC32_GL_BUFFERS=check "$(ENGINE)" build/$$t > build/$$t.check.log 2>&1; then echo "pass  $$t (checked against GL)"; \
+			else echo "FAIL  $$t (checked against GL)"; fail=1; fi; \
+		fi; \
+	done; \
 	if [ -x build/code_check_reuse ]; then \
 		$(MAKE) -s build/CodeCheck.app || fail=1; \
 		for m in 1 0; do \
