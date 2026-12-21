@@ -19,6 +19,7 @@ struct hfn {
 	uint8_t fast_sext;	// G: bit k set when argument k is sign-extended (i)
 	uint8_t fast_obj;	// G: bit k set when argument k is a host object handle (o)
 	char fast_ret;		// G: the return code (v, i, u, p, b)
+	uint8_t string;		// what it does to strings (string_call in src/thunks.c)
 };
 
 #define G(n, f, s) { .name = n, .kind = 'G', .fn = (void *)(f), .sig = s }

@@ -76,12 +76,12 @@ static void plan_fast(struct hfn *f)
 	f->fast = 1;
 }
 
-static void call_fast(struct hfn *h, uint32_t *a, struct hres *r)
+static inline __attribute__((always_inline)) void call_fast(struct hfn *h, uint32_t *a, struct hres *r, void *(*object)(g32))
 {
 	uint64_t v[6] = {0};
 	for (int k = 0; k < h->fast_n; k++)
 		v[k] = h->fast_sext >> k & 1 ? (uint64_t)(int64_t)(int32_t)a[k]
-		     : h->fast_obj >> k & 1 ? (uint64_t)(uintptr_t)hobj_unwrap(a[k]) : a[k];
+		     : h->fast_obj >> k & 1 ? (uint64_t)(uintptr_t)object(a[k]) : a[k];
 	// Extra registers are ignored by a callee with fewer parameters (SysV x86_64).
 	uint64_t rax = ((uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))h->fn)
 		(v[0], v[1], v[2], v[3], v[4], v[5]);
@@ -92,6 +92,53 @@ static void call_fast(struct hfn *h, uint32_t *a, struct hres *r)
 		/* fall through */
 	default: r->rax = (uint32_t)rax; break;
 	}
+}
+
+// ---- string lengths that 32-bit code can read ----
+// See hobj_wrap in src/objc.m. KEEPS: the function changes no string it is given.
+// CHANGES: it changes its first argument only, and does so before it returns.
+// NEW, NEW_FIXED: it returns a string that only the program knows, or an immutable one.
+#include <CoreFoundation/CoreFoundation.h>
+enum { KEEPS = 1, CHANGES = 2, NEW = 4, NEW_FIXED = 8 };
+static const struct { const char *name; uint8_t what; } string_calls[] = {
+	{ "_mac32_host_CFStringGetLength", KEEPS }, { "_CFStringGetLength", KEEPS }, { "_CFRelease", KEEPS },
+	{ "_CFGetTypeID", KEEPS }, { "_CFEqual", KEEPS }, { "_CFHash", KEEPS },
+	{ "_CFStringCompare", KEEPS }, { "_CFStringCompareWithOptions", KEEPS }, { "_CFStringCompareWithOptionsAndLocale", KEEPS },
+	{ "_CFStringFind", KEEPS }, { "_CFStringFindWithOptions", KEEPS }, { "_CFStringHasPrefix", KEEPS }, { "_CFStringHasSuffix", KEEPS },
+	{ "_CFStringGetCharacterAtIndex", KEEPS }, { "_CFStringGetCharacters", KEEPS }, { "_CFStringGetBytes", KEEPS },
+	{ "_CFStringGetCString", KEEPS }, { "_CFStringGetFileSystemRepresentation", KEEPS },
+	{ "_CFStringGetMaximumSizeOfFileSystemRepresentation", KEEPS },
+	{ "_CFStringGetIntValue", KEEPS }, { "_CFStringGetDoubleValue", KEEPS },
+	{ "_CFURLCreateWithFileSystemPath", KEEPS }, { "_CFURLCreateWithFileSystemPathRelativeToBase", KEEPS },
+	{ "_CFURLCreateCopyAppendingPathComponent", KEEPS }, { "_CFURLCreateWithString", KEEPS },
+	{ "_CFStringAppend", CHANGES }, { "_CFStringAppendCString", CHANGES }, { "_CFStringAppendCharacters", CHANGES },
+	{ "_CFStringInsert", CHANGES }, { "_CFStringDelete", CHANGES }, { "_CFStringReplace", CHANGES },
+	{ "_CFStringReplaceAll", CHANGES }, { "_CFStringFindAndReplace", CHANGES }, { "_CFStringLowercase", CHANGES },
+	{ "_CFStringUppercase", CHANGES }, { "_CFStringTrim", CHANGES }, { "_CFStringTrimWhitespace", CHANGES },
+	{ "_CFStringPad", CHANGES }, { "_CFStringNormalize", CHANGES },
+	{ "_CFStringCreateMutable", NEW }, { "_CFStringCreateMutableCopy", NEW },
+	{ "_CFStringCreateCopy", NEW_FIXED }, { "_CFStringCreateWithSubstring", NEW_FIXED }, { "_CFStringCreateWithBytes", NEW_FIXED },
+	{ "_CFStringCreateWithCString", NEW_FIXED }, { "_CFStringCreateWithCharacters", NEW_FIXED },
+	{ "_CFStringCreateWithFileSystemRepresentation", NEW_FIXED },
+	{ "_CFURLCopyFileSystemPath", NEW_FIXED }, { "_CFURLCopyLastPathComponent", NEW_FIXED },
+};
+static uint8_t string_kind(const struct hfn *f)
+{
+	if (f->kind == 'G')
+		for (size_t i = 0; i < sizeof string_calls / sizeof string_calls[0]; i++)
+			if (!strcmp(f->name, string_calls[i].name)) return string_calls[i].what;
+	return 0;
+}
+static void call_with(void *fn, const char *sig, const char *name, uint32_t *a, struct hres *r, void *(*object)(g32));
+static void string_call(struct hfn *h, uint32_t *a, struct hres *r)
+{
+	g32 first = a[0];
+	int known = h->string == CHANGES && hobj_has_length(first);
+	void *changed = known ? hobj_unwrap_keep(first) : NULL;
+	if (h->fast) call_fast(h, a, r, hobj_unwrap_keep); else call_with(h->fn, h->sig, h->name, a, r, hobj_unwrap_keep);
+	if (known) hobj_set_length(first, (uint32_t)CFStringGetLength(changed), 0);
+	if (h->string >= NEW && r->rax)
+		hobj_set_length((g32)r->rax, (uint32_t)CFStringGetLength(hobj_unwrap_keep((g32)r->rax)), h->string == NEW_FIXED);
 }
 
 static g32 bind_entry(struct hfn *f)
@@ -105,6 +152,7 @@ static g32 bind_entry(struct hfn *f)
 	}
 	if (!f->addr) {
 		plan_fast(f);
+		f->string = string_kind(f);
 		f->idx = nhfn;
 		table[nhfn++] = f;
 		f->addr = make_stub(f->idx);
@@ -162,7 +210,6 @@ static void call_missing(uint32_t *args, struct hres *r)
 }
 
 void call_sig(void *fn, const char *sig, const char *name, uint32_t *a, struct hres *r);
-static void call_generic(struct hfn *h, uint32_t *a, struct hres *r) { call_sig(h->fn, h->sig, h->name, a, r); }
 
 // a dynamically made entry (e.g. one Steam interface method); returns its stub
 g32 hfn_stub(struct hfn *f)
@@ -185,7 +232,7 @@ g32 hfn_stub(struct hfn *f)
 // i386 is the first guest argument and is popped by the callee).
 static int fp_count(char c) { return c == 'P' ? 2 : c == 'R' ? 4 : c == 'A' ? 6 : 0; }
 
-void call_sig(void *fn, const char *sig, const char *name, uint32_t *a, struct hres *r)
+static void call_with(void *fn, const char *sig, const char *name, uint32_t *a, struct hres *r, void *(*object)(g32))
 {
 	struct { const char *name, *sig; } hh = { name, sig }, *h = &hh;
 	uint64_t ints[6] = {0}, stk[48];
@@ -211,7 +258,7 @@ void call_sig(void *fn, const char *sig, const char *name, uint32_t *a, struct h
 		switch (*s) {
 		case 'i': v = (uint64_t)(int64_t)(int32_t)*a++; break;
 		case 'u': case 'p': v = *a++; break;
-		case 'o': v = (uint64_t)(uintptr_t)hobj_unwrap(*a++); break;
+		case 'o': v = (uint64_t)(uintptr_t)object(*a++); break;
 		case 'B': v = *a++ & 0xff; break;			// bool in a 4-byte slot
 		case 'Q':						// char ** out: host writes its own pointer
 			if (nq == 4) die("%s: too many string out-params", name);
@@ -297,6 +344,8 @@ void call_sig(void *fn, const char *sig, const char *name, uint32_t *a, struct h
 	}
 }
 
+void call_sig(void *fn, const char *sig, const char *name, uint32_t *a, struct hres *r) { call_with(fn, sig, name, a, r, hobj_unwrap); }
+
 int trace_calls;
 
 // MAC32_TRACE=sub1,sub2: with -t, only trace calls whose name contains one of them
@@ -347,7 +396,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	ring[ring_n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	switch (h->kind) {
-	case 'G': if (h->fast) call_fast(h, args, r); else call_generic(h, args, r); break;
+	case 'G': if (h->string) string_call(h, args, r); else if (h->fast) call_fast(h, args, r, hobj_unwrap); else call_sig(h->fn, h->sig, h->name, args, r); break;
 	case 'R': ((rawfn)h->fn)(args, r); break;
 	case 'M': cur_idx = idx; call_missing(args, r); break;
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;

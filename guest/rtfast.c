@@ -98,6 +98,23 @@ int mac32_guest_CGLUnlockContext(unsigned context)
 	return err;
 }
 
+// ---- string lengths -----------------------------------------------------------------
+// The host keeps the length of the strings that the program made in their handles
+// (hobj_wrap in src/objc.m): 1 more than the length, 0 if the host must be asked.
+extern int __CFConstantStringClassReference[];
+int mac32_host_CFStringGetLength(const unsigned *s);
+
+int mac32_guest_CFStringGetLength(const unsigned *s)
+{
+	if (s && s[1] == 0x4a424f48) {
+		unsigned length = *(const volatile unsigned *)&s[2];
+		if (length) return (int)length - 1;
+	} else if (s && s[0] == (unsigned)__CFConstantStringClassReference && s[1] == 0x7c8) {
+		return (int)s[3];				// CFSTR("..."), plain ASCII
+	}
+	return mac32_host_CFStringGetLength(s);
+}
+
 // ---- memory ----------------------------------------------------------------------
 // 16-byte SSE2 loads and stores (every Intel Mac has SSE2). rep movsb is slow
 // under Rosetta (about 0.4 ns a byte), so it is not used. Measured against the

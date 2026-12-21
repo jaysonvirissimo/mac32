@@ -108,6 +108,13 @@ static int32_t w_CFArrayGetCount(CFArrayRef a) { return (int32_t)CFArrayGetCount
 static const void *w_CFArrayGetValueAtIndex(CFArrayRef a, int32_t i) { return CFArrayGetValueAtIndex(a, i); }
 static int32_t w_CFDataGetLength(CFDataRef d) { return (int32_t)CFDataGetLength(d); }
 static int32_t w_CFStringGetLength(CFStringRef s) { return (int32_t)CFStringGetLength(s); }
+static void t_CFRetain(uint32_t *args, struct hres *r)	// the same object, so the same handle
+{
+	g32 g = args[0];
+	CFTypeRef o = hobj_unwrap_keep(g);
+	CFRetain(o);
+	r->rax = hobj_has_length(g) ? g : hobj_wrap((void *)o);
+}
 static int w_CFStringGetCString(CFStringRef s, char *b, int32_t n, uint32_t e) { return CFStringGetCString(s, b, n, e) ? 1 : 0; }
 static uint32_t w_CGDisplayPixelsWide(uint32_t d) { return (uint32_t)CGDisplayPixelsWide(d); }
 static uint32_t w_CGDisplayPixelsHigh(uint32_t d) { return (uint32_t)CGDisplayPixelsHigh(d); }
@@ -645,10 +652,10 @@ static struct hfn apple[] = {
 	G("_CFDataGetLength", w_CFDataGetLength, "i:o"),
 	G("_CFDictionaryGetValue", CFDictionaryGetValue, "o:oo"),
 	R("_CFNumberGetValue", t_CFNumberGetValue), R("_CFNumberCreate", t_CFNumberCreate),
-	G("_CFRelease", CFRelease, "v:o"), G("_CFRetain", CFRetain, "o:o"),
+	G("_CFRelease", CFRelease, "v:o"), R("_CFRetain", t_CFRetain),
 	G("_CFStringCreateWithCString", CFStringCreateWithCString, "o:opu"),
 	G("_CFStringGetSystemEncoding", CFStringGetSystemEncoding, "u:"),
-	G("_CFStringGetLength", w_CFStringGetLength, "i:o"),
+	G("_CFStringGetLength", w_CFStringGetLength, "i:o"), G("_mac32_host_CFStringGetLength", w_CFStringGetLength, "i:o"),	// for guest/rtfast.c
 	G("_CFStringGetCString", w_CFStringGetCString, "i:opiu"),
 	G("_CFURLCreateWithFileSystemPath", CFURLCreateWithFileSystemPath, "o:ooii"),
 	R("_CFUserNotificationDisplayAlert", t_CFUserNotificationDisplayAlert),

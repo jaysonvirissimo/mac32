@@ -331,6 +331,26 @@ static enum st_kind struct_kind(const char *t)
 	return raw_size(t) ? ST_RAW : ST_NONE;
 }
 
+// A host object's handle is 16 bytes: {0, "HOBJ", length, fixed}. The last two are for
+// CFStringGetLength in 32-bit code (guest/rtfast.c): `length` is the string's length + 1,
+// or 0 if that is not known here. Only strings that the program made itself get one
+// (string_call in src/thunks.c). It is dropped as soon as something could change the
+// string unseen: when the handle is passed to a function that is not known to leave
+// strings alone (unless `fixed`: an immutable string), and whenever a handle is given
+// out again, because the object may be a new one at the address of a freed one.
+#define HOBJ 0x4a424f48
+static void forget_length(g32 g)
+{
+	if (U32(g + 4) == HOBJ && U32(g + 8)) U32(g + 8) = U32(g + 12) = 0;
+}
+void hobj_set_length(g32 g, uint32_t length, int fixed)
+{
+	if (!g || U32(g + 4) != HOBJ) return;
+	U32(g + 12) = (uint32_t)fixed;
+	U32(g + 8) = length + 1;
+}
+int hobj_has_length(g32 g) { return g && U32(g + 4) == HOBJ && U32(g + 8); }
+
 // guest -> host value for one argument; returns guest words consumed. A "d"
 // in the host signature is a CGFloat (a float in 32-bit code) unless
 // `real_double` says the SDK declares a double there (objc_doubles.c).
@@ -363,6 +383,7 @@ static int arg_g2h(const char *t, const uint32_t *g, void *out, g32 *outparam, i
 		if (g[0]) {
 			pthread_mutex_lock(&lk);
 			uint64_t h = map_get(&g2h, g[0]);
+			if (h && U32(g[0] + 4) == HOBJ && !U32(g[0] + 12)) forget_length(g[0]);
 			pthread_mutex_unlock(&lk);
 			*(void **)out = h ? (void *)(uintptr_t)h : G2H(g[0]);
 		} else {
@@ -439,11 +460,11 @@ g32 hobj_wrap(void *h)
 	pthread_mutex_lock(&lk);
 	g32 g = (g32)map_get(&h2g, (uint64_t)(uintptr_t)h);
 	if (!g) {
-		g = gcalloc(1, 8);
-		U32(g + 4) = 0x4a424f48;	// "HOBJ"
+		g = gcalloc(1, 16);
+		U32(g + 4) = HOBJ;
 		map_put(&h2g, (uint64_t)(uintptr_t)h, g);
 		map_put(&g2h, g, (uint64_t)(uintptr_t)h);
-	}
+	} else forget_length(g);
 	pthread_mutex_unlock(&lk);
 	return g;
 }
@@ -500,6 +521,7 @@ static g32 objc_wrap(id h)
 	}
 	// an old handle for a freed object at the same address may have the wrong class
 	if (g && gc && U32(g) != gc->cls) g = 0;
+	if (g && !gc && !object_isClass(h)) forget_length(g);
 	if (!g && object_isClass(h)) {
 		// a system class: shaped like an i386 class struct, since old
 		// compiled code reads isa, super_class and name straight from it
@@ -516,10 +538,10 @@ static g32 objc_wrap(id h)
 		U32(g + C_ISIZE) = (uint32_t)class_getInstanceSize(c);
 	}
 	if (!g) {
-		uint32_t size = gc && gc->isize > 8 ? gc->isize : 8;
+		uint32_t size = gc && gc->isize > 16 ? gc->isize : 16;
 		g = gcalloc(1, size);
 		if (gc) U32(g) = gc->cls;
-		else U32(g + 4) = 0x4a424f48;
+		else U32(g + 4) = HOBJ;
 		map_put(&h2g, key, g);
 		map_put(&g2h, g, key);
 	}
@@ -527,11 +549,12 @@ static g32 objc_wrap(id h)
 	return g;
 }
 
-static id objc_unwrap(g32 g)
+static id unwrap(g32 g, int keep_length)
 {
 	if (!g) return nil;
 	pthread_mutex_lock(&lk);
 	id h = (__bridge id)(void *)(uintptr_t)map_get(&g2h, g);
+	if (h && !keep_length && U32(g + 4) == HOBJ && !U32(g + 12)) forget_length(g);
 	if (!h) {
 		struct gclass *gc = (void *)(uintptr_t)map_get(&gcls_by_addr, g);
 		if (gc) {
@@ -558,7 +581,9 @@ static id objc_unwrap(g32 g)
 	return h;
 }
 
-void *hobj_unwrap(g32 g) { return (__bridge void *)objc_unwrap(g); }
+static id objc_unwrap(g32 g) { return unwrap(g, 0); }
+void *hobj_unwrap(g32 g) { return (__bridge void *)unwrap(g, 0); }
+void *hobj_unwrap_keep(g32 g) { return (__bridge void *)unwrap(g, 1); }
 
 // guest copies of returned C strings, recycled round-robin
 #define NSTR 1024
