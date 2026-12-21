@@ -220,15 +220,16 @@ const char *macho_addr_name(g32 a, g32 *off)
 int unresolved_count;
 
 // System calls that do almost nothing on the host bind to 32-bit versions in
-// libmac32rt.dylib (guest/rtfast.c, exported as _mac32_guest<name>), so the
+// libmac32rt.dylib (guest/rtfast.c and rtsort.c, exported as _mac32_guest<name>), so the
 // program pays no mode switch for them. MAC32_HOSTCALLS=1 binds them to the
 // host as before: for comparison, or if a program misbehaves. MAC32_HOST_LOCKS=1
-// does that for the OpenGL context lock only.
+// does that for the OpenGL context lock only, MAC32_HOST_SORT=1 for qsort and bsearch.
 struct image *guest_rt_image;		// set by load_runtime (main.c)
 static const char *const guest_first[] = {
 	"_pthread_self", "_pthread_equal", "_pthread_getspecific", "_pthread_setspecific",
 	"_memcmp", "_memcpy", "_memmove", "_memset", "_bzero", "___bzero",
 	"___memcpy_chk", "___memmove_chk", "___memset_chk", "_CGLLockContext", "_CGLUnlockContext",
+	"_qsort", "_bsearch",
 };
 static g32 guest_preferred(const char *name)
 {
@@ -236,6 +237,9 @@ static g32 guest_preferred(const char *name)
 	if (off < 0) { const char *e = getenv("MAC32_HOSTCALLS"); off = e && *e == '1'; }
 	static int host_locks = -1;
 	if (host_locks < 0) { const char *e = getenv("MAC32_HOST_LOCKS"); host_locks = e && *e == '1'; }
+	static int host_sort = -1;
+	if (host_sort < 0) { const char *e = getenv("MAC32_HOST_SORT"); host_sort = e && *e == '1'; }
+	if (host_sort && (!strcmp(name, "_qsort") || !strcmp(name, "_bsearch"))) return 0;
 	if (off || !guest_rt_image || (host_locks && !strncmp(name, "_CGL", 4))) return 0;
 	char base[64];
 	const char *d = strchr(name, '$');		// $UNIX2003 and the like, as in host_lookup

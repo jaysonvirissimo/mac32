@@ -10,7 +10,7 @@ all: selftest.dylib libmac32rt.dylib libmac32cxx.dylib libmac32cxx2.dylib libmac
 selftest.dylib: selftest.c libSystem.tbd
 	$(LINK) $^ -o $@
 
-libmac32rt.dylib: rt.c rtstring.c rtfast.c objcexc.c setjmp.s tlv.s libSystem.tbd
+libmac32rt.dylib: rt.c rtstring.c rtfast.c rtsort.c objcexc.c setjmp.s tlv.s libSystem.tbd
 	$(LINK) -install_name /usr/lib/libmac32rt.dylib $^ -o $@
 
 # LLVM libc++ for programs linked against /usr/lib/libc++.1.dylib
