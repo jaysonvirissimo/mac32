@@ -97,10 +97,12 @@ static inline __attribute__((always_inline)) void call_fast(struct hfn *h, uint3
 // ---- string lengths that 32-bit code can read ----
 // See hobj_wrap in src/objc.m. KEEPS: the function changes no string it is given.
 // CHANGES: it changes its first argument only, and does so before it returns.
+// COMPARES: as KEEPS, and 32-bit code compares the two strings itself from now on, if it can.
 // NEW, NEW_FIXED: it returns a string that only the program knows, or an immutable one.
 #include <CoreFoundation/CoreFoundation.h>
-enum { KEEPS = 1, CHANGES = 2, NEW = 4, NEW_FIXED = 8 };
+enum { KEEPS = 1, CHANGES = 2, NEW = 4, NEW_FIXED = 8, COMPARES = 16 };
 static const struct { const char *name; uint8_t what; } string_calls[] = {
+	{ "_mac32_host_CFStringCompareWithOptions", COMPARES },
 	{ "_mac32_host_CFStringGetLength", KEEPS }, { "_CFStringGetLength", KEEPS }, { "_CFRelease", KEEPS },
 	{ "_CFGetTypeID", KEEPS }, { "_CFEqual", KEEPS }, { "_CFHash", KEEPS },
 	{ "_CFStringCompare", KEEPS }, { "_CFStringCompareWithOptions", KEEPS }, { "_CFStringCompareWithOptionsAndLocale", KEEPS },
@@ -137,7 +139,8 @@ static void string_call(struct hfn *h, uint32_t *a, struct hres *r)
 	void *changed = known ? hobj_unwrap_keep(first) : NULL;
 	if (h->fast) call_fast(h, a, r, hobj_unwrap_keep); else call_with(h->fn, h->sig, h->name, a, r, hobj_unwrap_keep);
 	if (known) hobj_set_length(first, (uint32_t)CFStringGetLength(changed), 0);
-	if (h->string >= NEW && r->rax)
+	if (h->string == COMPARES) { hobj_keep_text(first); hobj_keep_text(a[1]); }
+	else if (h->string >= NEW && r->rax)
 		hobj_set_length((g32)r->rax, (uint32_t)CFStringGetLength(hobj_unwrap_keep((g32)r->rax)), h->string == NEW_FIXED);
 }
 

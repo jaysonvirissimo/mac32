@@ -300,6 +300,7 @@ static struct hfn cf[] = {
 	G("_CFStringAppendPascalString", CFStringAppendPascalString, "v:opu"),
 	G("_CFStringCapitalize", CFStringCapitalize, "v:oo"),
 	G("_CFStringCompareWithOptions", CFStringCompareWithOptions, "i:ooNu"),
+	G("_mac32_host_CFStringCompareWithOptions", CFStringCompareWithOptions, "i:ooNu"),	// for guest/rtfast.c
 	G("_CFStringCompareWithOptionsAndLocale", CFStringCompareWithOptionsAndLocale, "i:ooNuo"),
 	G("_CFStringConvertEncodingToIANACharSetName", CFStringConvertEncodingToIANACharSetName, "o:u"),
 	G("_CFStringConvertEncodingToNSStringEncoding", CFStringConvertEncodingToNSStringEncoding, "u:u"),

@@ -224,13 +224,13 @@ int unresolved_count;
 // program pays no mode switch for them. MAC32_HOSTCALLS=1 binds them to the
 // host as before: for comparison, or if a program misbehaves. MAC32_HOST_LOCKS=1
 // does that for the OpenGL context lock only, MAC32_HOST_SORT=1 for qsort and bsearch,
-// MAC32_HOST_STRINGS=1 for CFStringGetLength.
+// MAC32_HOST_STRINGS=1 for CFStringGetLength and CFStringCompareWithOptions.
 struct image *guest_rt_image;		// set by load_runtime (main.c)
 static const char *const guest_first[] = {
 	"_pthread_self", "_pthread_equal", "_pthread_getspecific", "_pthread_setspecific",
 	"_memcmp", "_memcpy", "_memmove", "_memset", "_bzero", "___bzero",
 	"___memcpy_chk", "___memmove_chk", "___memset_chk", "_CGLLockContext", "_CGLUnlockContext",
-	"_qsort", "_bsearch", "_CFStringGetLength",
+	"_qsort", "_bsearch", "_CFStringGetLength", "_CFStringCompareWithOptions",
 };
 static g32 guest_preferred(const char *name)
 {
@@ -243,7 +243,7 @@ static g32 guest_preferred(const char *name)
 	if (host_sort && (!strcmp(name, "_qsort") || !strcmp(name, "_bsearch"))) return 0;
 	static int host_strings = -1;
 	if (host_strings < 0) { const char *e = getenv("MAC32_HOST_STRINGS"); host_strings = e && *e == '1'; }
-	if (host_strings && !strcmp(name, "_CFStringGetLength")) return 0;
+	if (host_strings && !strncmp(name, "_CFString", 9)) return 0;
 	if (off || !guest_rt_image || (host_locks && !strncmp(name, "_CGL", 4))) return 0;
 	char base[64];
 	const char *d = strchr(name, '$');		// $UNIX2003 and the like, as in host_lookup

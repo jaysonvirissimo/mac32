@@ -69,6 +69,7 @@ void *hobj_unwrap(g32 g);
 void *hobj_unwrap_keep(g32 g);	// for a function that is known to leave a string alone
 void hobj_set_length(g32 g, uint32_t length, int fixed);
 int hobj_has_length(g32 g);
+void hobj_keep_text(g32 g);	// a copy of the string's characters for 32-bit code
 void hobj_renew(void *h);		// h is a new object: forget the handle of an old one at its address
 g32 guest_cstr(const char *s);	// copy into a recycled guest buffer
 

@@ -331,21 +331,27 @@ static enum st_kind struct_kind(const char *t)
 	return raw_size(t) ? ST_RAW : ST_NONE;
 }
 
-// A host object's handle is 16 bytes: {0, "HOBJ", length, fixed}. The last two are for
+// A host object's handle is 24 bytes: {0, "HOBJ", length, fixed, text, buffer}. `length` and `fixed` are for
 // CFStringGetLength in 32-bit code (guest/rtfast.c): `length` is the string's length + 1,
 // or 0 if that is not known here. Only strings that the program made itself get one
 // (string_call in src/thunks.c). It is dropped as soon as something could change the
 // string unseen: when the handle is passed to a function that is not known to leave
 // strings alone (unless `fixed`: an immutable string), and whenever a handle is given
 // out again, because the object may be a new one at the address of a freed one.
+// `text` is for CFStringCompareWithOptions there: a copy of the characters, 1 if they are
+// not all ASCII or too many, or 0 if not known. It is only there together with `length`
+// and dropped with it. `buffer` is where the copy is, kept for the next one.
 #define HOBJ 0x4a424f48
+#define HOBJ_SIZE 24
+#define TEXT_LIMIT 1024
 static void forget_length(g32 g)
 {
-	if (U32(g + 4) == HOBJ && U32(g + 8)) U32(g + 8) = U32(g + 12) = 0;
+	if (U32(g + 4) == HOBJ && U32(g + 8)) U32(g + 16) = U32(g + 8) = U32(g + 12) = 0;
 }
 void hobj_set_length(g32 g, uint32_t length, int fixed)
 {
 	if (!g || U32(g + 4) != HOBJ) return;
+	U32(g + 16) = 0;
 	U32(g + 12) = (uint32_t)fixed;
 	U32(g + 8) = length + 1;
 }
@@ -460,13 +466,35 @@ g32 hobj_wrap(void *h)
 	pthread_mutex_lock(&lk);
 	g32 g = (g32)map_get(&h2g, (uint64_t)(uintptr_t)h);
 	if (!g) {
-		g = gcalloc(1, 16);
+		g = gcalloc(1, HOBJ_SIZE);
 		U32(g + 4) = HOBJ;
 		map_put(&h2g, (uint64_t)(uintptr_t)h, g);
 		map_put(&g2h, g, (uint64_t)(uintptr_t)h);
 	} else forget_length(g);
 	pthread_mutex_unlock(&lk);
 	return g;
+}
+
+void hobj_keep_text(g32 g)
+{
+	if (!hobj_has_length(g) || U32(g + 16)) return;
+	pthread_mutex_lock(&lk);
+	CFStringRef s = (CFStringRef)(uintptr_t)map_get(&g2h, g);
+	uint32_t n = U32(g + 8) - 1;
+	if (s && U32(g + 8) && !U32(g + 16)) {
+		uint8_t text[TEXT_LIMIT];
+		CFIndex got = 0;
+		if (n <= TEXT_LIMIT && (!n || CFStringGetBytes(s, CFRangeMake(0, n), kCFStringEncodingASCII, 0, false, text, n, &got) == (CFIndex)n) && got == (CFIndex)n) {
+			// the same string again fits, so nobody can be reading a buffer that is freed
+			if (!U32(g + 20) || gmalloc_size(U32(g + 20)) < n) {
+				if (U32(g + 20)) gfree(U32(g + 20));
+				U32(g + 20) = gmalloc(n ? n : 1);
+			}
+			memcpy(G2H(U32(g + 20)), text, n);
+			__atomic_store_n((uint32_t *)G2H(g + 16), U32(g + 20), __ATOMIC_RELEASE);
+		} else U32(g + 16) = 1;
+	}
+	pthread_mutex_unlock(&lk);
 }
 
 // A new object at the address of a freed one must not get the old handle where
@@ -538,7 +566,7 @@ static g32 objc_wrap(id h)
 		U32(g + C_ISIZE) = (uint32_t)class_getInstanceSize(c);
 	}
 	if (!g) {
-		uint32_t size = gc && gc->isize > 16 ? gc->isize : 16;
+		uint32_t size = gc && gc->isize > HOBJ_SIZE ? gc->isize : HOBJ_SIZE;
 		g = gcalloc(1, size);
 		if (gc) U32(g) = gc->cls;
 		else U32(g + 4) = HOBJ;

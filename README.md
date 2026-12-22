@@ -150,8 +150,8 @@ trace.
 | `MAC32_HEAPCHECK=1` | Poison freed blocks to catch writes after free |
 | `MAC32_NOPATCH=1` | Turn the game patches off (to tell a loader bug from a patch bug) |
 | `MAC32_CODE_CHECKS=0` | Do every check of the program's code signature while the program waits |
-| `MAC32_HOSTCALLS=1` | Send every system call to the host, also those that have a 32-bit version (thread values, memory functions, sorting, string lengths) |
-| `MAC32_HOST_LOCKS=1`, `MAC32_HOST_SORT=1`, `MAC32_HOST_STRINGS=1` | The same for one kind only: OpenGL context locks, `qsort` and `bsearch`, `CFStringGetLength` |
+| `MAC32_HOSTCALLS=1` | Send every system call to the host, also those that have a 32-bit version (thread values, memory functions, sorting, string lengths and comparisons) |
+| `MAC32_HOST_LOCKS=1`, `MAC32_HOST_SORT=1`, `MAC32_HOST_STRINGS=1` | The same for one kind only: OpenGL context locks, `qsort` and `bsearch`, `CFStringGetLength` and `CFStringCompareWithOptions` |
 | `MAC32_GL_BUFFERS=0` | Ask OpenGL for the size of a buffer each time, instead of remembering it (`check` compares the two) |
 | `MAC32_GL_UPLOADS=0` | Pass texture uploads straight to OpenGL, not through a pixel buffer |
 | `MAC32_STEAMARGS=name` | Log the raw arguments of Steam methods whose names contain this |

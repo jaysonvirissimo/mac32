@@ -115,6 +115,52 @@ int mac32_guest_CFStringGetLength(const unsigned *s)
 	return mac32_host_CFStringGetLength(s);
 }
 
+// ---- string comparisons -----------------------------------------------------------
+// A string's handle can also have a copy of its characters, if they are all ASCII
+// (hobj_keep_text in src/objc.m). The host makes it when it compares the string, so the
+// first comparison of a string goes there. Options other than kCFCompareCaseInsensitive go
+// there too: the rest depend on the locale or on rules for characters outside ASCII.
+int mac32_host_CFStringCompareWithOptions(const unsigned *a, const unsigned *b, int at, int count, unsigned options);
+
+static inline const unsigned char *ascii_text(const unsigned *s, unsigned *length)
+{
+	if (!s) return 0;
+	if (s[1] == 0x4a424f48) {
+		unsigned text = *(const volatile unsigned *)&s[4], known = *(const volatile unsigned *)&s[2];
+		if (text <= 1 || !known) return 0;	// 1: not ASCII, or too long
+		*length = known - 1;
+		return (const unsigned char *)text;
+	}
+	if (s[0] != (unsigned)__CFConstantStringClassReference || s[1] != 0x7c8) return 0;
+	*length = s[3];
+	return (const unsigned char *)s[2];
+}
+
+static inline unsigned lower(unsigned c) { return c - 'A' < 26 ? c + 32 : c; }
+
+int mac32_guest_CFStringCompareWithOptions(const unsigned *a, const unsigned *b, int at, int count, unsigned options)
+{
+	unsigned na, nb;
+	const unsigned char *x, *y;
+	if (options > 1 || !(x = ascii_text(a, &na)) || !(y = ascii_text(b, &nb)) ||
+	    (unsigned)at > na || (unsigned)count > na - (unsigned)at)
+		return mac32_host_CFStringCompareWithOptions(a, b, at, count, options);
+	x += at;
+	na = (unsigned)count;
+	unsigned n = na < nb ? na : nb;
+	for (unsigned i = 0; i < n; i++) {
+		unsigned c = x[i], d = y[i];
+		if (c == d) continue;
+		if (options) {
+			c = lower(c);
+			d = lower(d);
+			if (c == d) continue;
+		}
+		return c < d ? -1 : 1;
+	}
+	return na == nb ? 0 : na < nb ? -1 : 1;
+}
+
 // ---- memory ----------------------------------------------------------------------
 // 16-byte SSE2 loads and stores (every Intel Mac has SSE2). rep movsb is slow
 // under Rosetta (about 0.4 ns a byte), so it is not used. Measured against the
