@@ -670,10 +670,10 @@ static OSStatus w_BeginAppModalStateForWindow(void *handle) { return cocoa_windo
 static OSStatus w_EndAppModalStateForWindow(void *handle) { return cocoa_window(handle) ? noErr : paramErr; }
 
 // HIGetMousePosition: global spaces have the top left origin; window space is
-// the window structure, view space the view (both y down)
-static OSStatus w_HIGetMousePosition(uint32_t space, id object, float *out)
+// the window structure, view space the view (both y down). Returns out, or NULL
+static float *w_HIGetMousePosition(uint32_t space, id object, float *out)
 {
-	if (!out) return paramErr;
+	if (!out) return NULL;
 	__block NSPoint p;
 	__block OSStatus status = noErr;
 	on_main(^{
@@ -700,10 +700,10 @@ static OSStatus w_HIGetMousePosition(uint32_t space, id object, float *out)
 			status = paramErr;
 		}
 	});
-	if (status) return status;
+	if (status) return NULL;
 	out[0] = (float)p.x;
 	out[1] = (float)p.y;
-	return noErr;
+	return out;
 }
 
 
@@ -1052,7 +1052,7 @@ static struct hfn carbon_windows_fns[] = {
 	G("_SetWindowGroupLevel", w_SetWindowGroupLevel, "i:oi"), G("_GetWindowGroup", w_GetWindowGroup, "o:o"),
 	G("_BeginAppModalStateForWindow", w_BeginAppModalStateForWindow, "i:o"),
 	G("_EndAppModalStateForWindow", w_EndAppModalStateForWindow, "i:o"),
-	G("_HIGetMousePosition", w_HIGetMousePosition, "i:uop"),
+	G("_HIGetMousePosition", w_HIGetMousePosition, "p:uop"),
 	G("_HICocoaViewCreate", w_HICocoaViewCreate, "i:ouO"),
 	G("_HICocoaViewGetView", w_HICocoaViewGetView, "o:o"), G("_HICocoaViewSetView", w_HICocoaViewSetView, "i:oo"), G("_HIViewSetFrame", w_HIViewSetFrame, "i:op"),
 	G("_HIViewAddSubview", w_HIViewAddSubview, "i:oo"), G("_HIViewRemoveFromSuperview", w_HIViewRemoveFromSuperview, "i:o"),

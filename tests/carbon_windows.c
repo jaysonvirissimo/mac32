@@ -25,7 +25,7 @@ extern void *HIViewGetRoot(WindowRef), *HIViewGetWindow(void *);
 extern void BringToFront(WindowRef), SendBehind(WindowRef, WindowRef);
 extern int CreateWindowGroup(unsigned, void **), SetWindowGroup(WindowRef, void *), SetWindowGroupLevel(void *, int);
 extern void *GetWindowGroup(WindowRef);
-extern int HIGetMousePosition(unsigned space, void *object, float *point);
+extern float *HIGetMousePosition(unsigned space, void *object, float *point);
 extern int HICocoaViewCreate(void *nsview, unsigned options, void **view);
 extern void *HICocoaViewGetView(void *);
 extern int HIViewSetFrame(void *, const HIRect *), HIViewAddSubview(void *parent, void *child);
@@ -91,7 +91,8 @@ int main(void)
 	if (!IsWindowVisible(w)) return 14;
 	// the mouse is somewhere: screen and window positions differ by the window origin
 	float screen[2], local[2];
-	if (HIGetMousePosition(screen_pixel, 0, screen) || HIGetMousePosition(3, w, local)) return 28;
+	if (HIGetMousePosition(screen_pixel, 0, screen) != screen || HIGetMousePosition(3, w, local) != local) return 28;
+	if (HIGetMousePosition(3, 0, local) || HIGetMousePosition(screen_pixel, 0, 0)) return 28;
 	HIRect frame;
 	if (HIWindowGetBounds(w, 32, screen_pixel, &frame)) return 29;	// structure
 	float dx = screen[0] - frame.x - local[0], dy = screen[1] - frame.y - local[1];

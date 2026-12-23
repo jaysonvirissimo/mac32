@@ -5,7 +5,7 @@ extern void *NSApplicationLoad(void);
 extern int CreateNewWindow(unsigned, unsigned, const short *, void **);
 extern void SelectWindow(void *), DisposeWindow(void *);
 extern int MoveWindowStructure(void *, short, short);
-extern int HIGetMousePosition(unsigned, void *, float *);
+extern float *HIGetMousePosition(unsigned, void *, float *);	// returns its last argument
 extern long ReceiveNextEvent(unsigned long, const void *, double, unsigned char, void **);
 extern void *NSClassFromString(const void *), *sel_registerName(const char *);
 extern void *objc_msgSend(void *, void *, ...);
@@ -31,7 +31,7 @@ static int check(void *app, void *window, void *wanted, int inside)
 			SelectWindow(window);
 			continue;
 		}
-		if (HIGetMousePosition(1, 0, p)) return 0;
+		if (HIGetMousePosition(1, 0, p) != p) return 0;
 		MoveWindowStructure(window, p[0] + (inside ? -150 : 250), p[1] - 100);
 		pump();
 		if (send(app, "keyWindow") == window && send(cls("NSCursor"), "currentCursor") == wanted) return 1;
@@ -46,7 +46,7 @@ int main(void)
 	objc_msgSend(app, sel_registerName("activateIgnoringOtherApps:"), 1);
 	pump();
 	float p[2];
-	if (HIGetMousePosition(1, 0, p)) return 1;
+	if (HIGetMousePosition(1, 0, p) != p) return 1;
 	short x = p[0] - 150, y = p[1] - 100;
 	short rect[] = { y, x, y + 200, x + 300 };
 	void *a, *b, *c, *d;

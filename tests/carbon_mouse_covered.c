@@ -12,7 +12,7 @@ extern void *NSApplicationLoad(void);
 extern int CreateNewWindow(unsigned, unsigned, const short *, WindowRef *);
 extern void SelectWindow(WindowRef), DisposeWindow(WindowRef);
 extern int MoveWindowStructure(WindowRef, short, short);
-extern int HIGetMousePosition(unsigned, void *, float *);
+extern float *HIGetMousePosition(unsigned, void *, float *);	// returns its last argument
 extern int CGAssociateMouseAndMouseCursorPosition(int);
 extern void *GetWindowEventTarget(WindowRef);
 extern int InstallEventHandler(void *target, void *handler, unsigned long n, const EventTypeSpec *, void *ud, void **ref);
@@ -67,7 +67,7 @@ static int reaches(int type, int inside)
 			SelectWindow(window);
 			continue;
 		}
-		if (HIGetMousePosition(1, 0, p)) return -1;
+		if (HIGetMousePosition(1, 0, p) != p) return -1;
 		MoveWindowStructure(window, p[0] + (inside ? -150 : 250), p[1] - 100);
 		pump();
 		NSPoint at = { 10, 10 };
