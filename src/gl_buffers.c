@@ -346,6 +346,8 @@ static int fill_upload(GLsizei w, GLsizei h, GLenum format, GLenum type, const c
 	// GL wants room for the padding of the last row too
 	size_t size = (v[SKIP_ROWS] + h) * row + v[SKIP_PIXELS] * pixel;
 	if (size > 16 << 20) AS_IT_IS(5, "over 16 MB");
+	// rows that overlap: the last one ends after our buffer, and GL refuses to read it from there
+	if (end > size) AS_IT_IS(6, "row length below the width");
 	os_unfair_lock_lock(&lk);
 	struct context *x = current();
 	GLuint name = x ? x->upload : 0;

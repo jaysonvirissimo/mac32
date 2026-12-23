@@ -77,6 +77,51 @@ static int all(void)
 	}
 	return 0;
 }
+// a row length below the width: the rows overlap, and the last one ends after the last full row.
+// A texture of w x h, so that one row can be much longer than the memory of its short row
+static int short_rows(int length, int w, int h, int at_end)
+{
+	static u8 big[4096 * 4 * 4];
+	int row = length * 4, size = (h - 1) * row + w * 4;
+	u8 *p = at_end ? room + ROOM - size : room;
+	GLuint t;
+	GLint old;
+	glGetIntegerv(0x8069, &old);
+	glGenTextures(1, &t); glBindTexture(TEX, t);
+	glPixelStorei(ROW_LENGTH, 0); glPixelStorei(SKIP_ROWS, 0); glPixelStorei(SKIP_PIXELS, 0); glPixelStorei(ALIGN, 4);
+	glTexImage2D(TEX, 0, RGBA8, w, h, 0, RGBA, UBYTE, 0);
+	for (int i = 0; i < size; i++) p[i] = (u8)(i * 7 + (i >> 8) * 3 + 1);
+	glPixelStorei(ROW_LENGTH, length);
+	glTexSubImage2D(TEX, 0, 0, 0, w, h, RGBA, UBYTE, p);
+	CHECK(!glGetError());
+	glGetTexImage(TEX, 0, RGBA, UBYTE, big);
+	for (int y = 0; y < h; y++) for (int x = 0; x < w * 4; x++) CHECK(big[y * w * 4 + x] == p[y * row + x]);
+	store(); glBindTexture(TEX, old);
+	return 0;
+}
+// small and large uploads in turn
+static int sizes(void)
+{
+	static u8 back[512 * 512 * 4];
+	static const int side[] = { 8, 256, 16, 512, 128, 300, 8, 512, 64 };
+	u8 *p = mmap(0, sizeof back, 3, 0x1002, -1, 0);
+	GLuint t;
+	GLint old;
+	glGetIntegerv(0x8069, &old);
+	glGenTextures(1, &t); glBindTexture(TEX, t);
+	for (int round = 0; round < 3; round++) for (int k = 0; k < 9; k++) {
+		int n = side[k];
+		glTexImage2D(TEX, 0, RGBA8, n, n, 0, RGBA, UBYTE, 0);
+		for (int i = 0; i < n * n * 4; i++) p[i] = (u8)(i * 5 + (i >> 9) + k + round);
+		glTexSubImage2D(TEX, 0, 0, 0, n, n, RGBA, UBYTE, p);
+		memset(p, 0xEE, n * n * 4);
+		CHECK(!glGetError());
+		glGetTexImage(TEX, 0, RGBA, UBYTE, back);
+		for (int i = 0; i < n * n * 4; i++) CHECK(back[i] == (u8)(i * 5 + (i >> 9) + k + round));
+	}
+	glBindTexture(TEX, old);
+	return 0;
+}
 static int context(void *format, void *share, void **c)
 {
 	GLuint t;
@@ -106,6 +151,9 @@ int main(void)
 		skiprows = 2; skippixels = 5; CHECK(!all());
 	}
 	align = 4;
+	rowlen = skiprows = skippixels = 0; store();
+	CHECK(!sizes());
+	for (int end = 0; end < 2; end++) { CHECK(!short_rows(20, 40, 4, end)); CHECK(!short_rows(1, 4096, 1, end)); CHECK(!short_rows(63, 64, 2, end)); }
 	// a value that GL refuses changes nothing
 	rowlen = 62; skiprows = skippixels = 0; store(); glPixelStorei(ROW_LENGTH, -1); glPixelStorei(ALIGN, 3); CHECK(glGetError() == 0x501);
 	room[0] = 1;
