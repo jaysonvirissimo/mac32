@@ -24,11 +24,13 @@ struct buffer { struct buffer *next; void *group; GLuint name; unsigned size_kno
 // reports the same name for both, so only the program's own glBindBuffer tells which one it is.
 enum { ASKED = 1, BOUND };
 enum { ROW_LENGTH, SKIP_ROWS, SKIP_PIXELS, ALIGNMENT, UNPACKS };
+enum { UPLOADS = 9, SMALLEST = 1 << 16 };	// 64 KB, 128 KB, ... 16 MB
 struct context {
 	struct context *next; CGLContextObj c; void *group;
 	int known[TARGETS]; GLuint name[TARGETS];
 	int unpack_known[UNPACKS]; GLint unpack[UNPACKS];	// glPixelStorei
-	GLuint upload;						// our own buffer, see "texture uploads"
+	GLuint upload[UPLOADS];					// our own buffers, see "texture uploads"
+	int upload_sure[UPLOADS];				// GL said that this one has its full size
 };
 static struct buffer *buffers[BUCKETS];
 static struct context *contexts;
@@ -253,6 +255,9 @@ static void w_glDeleteVertexArraysAPPLE(GLsizei n, const GLuint *a) { glDeleteVe
 // engine's thread has worked through its queue, because GL reads the memory there. From a
 // pixel buffer it does not wait. So copy the pixels to a buffer of our own first. GL takes
 // them with the same glPixelStorei values, so the copy has the same layout.
+// GL can refuse new storage and keep the old one, and asking it each time would be the wait
+// again. So there is a buffer for each power of two, which always gets that size: GL is asked
+// once, and storage that it keeps later is just as large.
 // MAC32_GL_UPLOADS=0 passes the call on as it is.
 static const GLenum unpack_names[UNPACKS] = { GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_ALIGNMENT };
 static void note_unpack(GLenum what, int sure, GLint value)
@@ -345,23 +350,36 @@ static int fill_upload(GLsizei w, GLsizei h, GLenum format, GLenum type, const c
 	size_t start = v[SKIP_ROWS] * row + v[SKIP_PIXELS] * pixel, end = start + (h - 1) * row + w * pixel;
 	// GL wants room for the padding of the last row too
 	size_t size = (v[SKIP_ROWS] + h) * row + v[SKIP_PIXELS] * pixel;
-	if (size > 16 << 20) AS_IT_IS(5, "over 16 MB");
+	if (size > (size_t)SMALLEST << (UPLOADS - 1)) AS_IT_IS(5, "over 16 MB");
 	// rows that overlap: the last one ends after our buffer, and GL refuses to read it from there
 	if (end > size) AS_IT_IS(6, "row length below the width");
+	int k = 0, first = 1;
+	while (size > (size_t)SMALLEST << k) k++;
+	GLsizeiptr full = (GLsizeiptr)SMALLEST << k;
 	os_unfair_lock_lock(&lk);
 	struct context *x = current();
-	GLuint name = x ? x->upload : 0;
+	GLuint name = x ? x->upload[k] : 0;
+	int sure = x ? x->upload_sure[k] : 0;
+	for (int i = 0; x && i < UPLOADS; i++) if (x->upload[i]) first = 0;
 	os_unfair_lock_unlock(&lk);
 	if (!name) {
 		glGenBuffers(1, &name);
 		os_unfair_lock_lock(&lk);
-		if ((x = current())) x->upload = name;
+		if ((x = current())) x->upload[k] = name;
 		os_unfair_lock_unlock(&lk);
 		if (!x || !name) return 0;
-		LOG("texture uploads go through pixel buffer %u (first: %d x %d, format %#x type %#x)\n", name, w, h, format, type);
+		if (first) LOG("texture uploads go through pixel buffer %u (first: %d x %d, format %#x type %#x)\n", name, w, h, format, type);
 	}
 	glBindBuffer(GL_PIXEL_UNPACK_BUFFER, name);
-	glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)size, NULL, GL_STREAM_DRAW);	// new storage: GL may still read the old one
+	glBufferData(GL_PIXEL_UNPACK_BUFFER, full, NULL, GL_STREAM_DRAW);	// new storage: GL may still read the old one
+	if (!sure) {
+		GLint has = 0;
+		glGetBufferParameteriv(GL_PIXEL_UNPACK_BUFFER, GL_BUFFER_SIZE, &has);
+		if (has != full) { glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0); AS_IT_IS(7, "GL has no memory for the buffer"); }
+		os_unfair_lock_lock(&lk);
+		if ((x = current())) x->upload_sure[k] = 1;
+		os_unfair_lock_unlock(&lk);
+	}
 	char *to = glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
 	if (to) memcpy(to + start, pixels + start, end - start);
 	if (to && glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) return 1;
