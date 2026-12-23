@@ -712,8 +712,9 @@ static OSStatus w_HIGetMousePosition(uint32_t space, id object, float *out)
 // dispatcher, so handlers on a window's target (and then the application's)
 // saw them; 64-bit AppKit does not. Once a window has a Carbon target, a local
 // event monitor makes the Carbon event and sends it to the target of the
-// window under the event (the key window for keys), then to the application
-// target if the window did not handle it. A handled key event is not passed on.
+// window under the event (the key window for keys, and for movement that
+// another process's window covers), then to the application target if the
+// window did not handle it. A handled key event is not passed on.
 static UInt32 carbon_modifiers(NSEventModifierFlags f)
 {
 	UInt32 m = 0;
@@ -838,6 +839,16 @@ static NSEvent *event_to_carbon(NSEvent *ev)
 	}
 	int key = ev.type == NSEventTypeKeyDown || ev.type == NSEventTypeKeyUp || ev.type == NSEventTypeFlagsChanged;
 	if (key) w = NSApp.keyWindow ? NSApp.keyWindow : w;
+	// Movement while another process's window covers the program's. When a
+	// notification comes, Notification Center puts a clear window over the
+	// screen, and the window server gives movement that window's number until
+	// the next click, but still sends it to the active program. It is the
+	// program's while it holds the pointer (mouse-look), or while the pointer
+	// is over its key window (menus). Clicks stay with the window they are for.
+	if (!w && (kind == kEventMouseMoved || kind == kEventMouseDragged)) {
+		NSWindow *front = NSApp.keyWindow;
+		if (mouse_detached || NSPointInRect([NSEvent mouseLocation], front.frame)) w = front;
+	}
 	if (!w || !objc_getAssociatedObject(w, &target_key)) return ev;	// not a window of the program's Carbon code
 	e = key ? make_key_event(ev, kind) : make_mouse_event(ev, w, kind);
 	if (!e) return ev;
