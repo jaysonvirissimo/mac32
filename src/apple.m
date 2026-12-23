@@ -12,6 +12,7 @@
 #import <objc/runtime.h>
 #include "thunks.h"
 #include "gl_buffers.h"
+#include "gl_params.h"
 #include <pthread.h>
 
 // Boolean / OSErr results: the host leaves junk above the low byte/half
@@ -244,7 +245,7 @@ static void t_CGLCreateContext(uint32_t *args, struct hres *r)
 {
 	CGLContextObj c = NULL;
 	CGLError e = CGLCreateContext(hobj_unwrap(A(0)), hobj_unwrap(A(1)), &c);
-	if (!e) { hobj_renew(c); gl_buffers_new_context(c, A(1) != 0); }
+	if (!e) { hobj_renew(c); gl_buffers_new_context(c, A(1) != 0); gl_params_new_context(c, A(1) != 0); }
 	*(g32 *)G2H(A(2)) = hobj_wrap(c);
 	RET(e);
 }
@@ -646,7 +647,7 @@ static id context_init(id self, SEL sel, id format, id share)
 	if (made) {
 		CGLContextObj c = [(NSOpenGLContext *)made CGLContextObj];
 		hobj_renew(c);
-		if (c) gl_buffers_new_context(c, share != nil);
+		if (c) { gl_buffers_new_context(c, share != nil); gl_params_new_context(c, share != nil); }
 	}
 	return made;
 }

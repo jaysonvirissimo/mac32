@@ -166,6 +166,7 @@ trace.
 | `MAC32_GL_QUEUE=0` | Send each small OpenGL call to the host by itself, instead of together with the next call that needs the host (`1`: only `CGLSetCurrentContext` waits) |
 | `MAC32_GL_BUFFERS=0` | Ask OpenGL for the size of a buffer each time, instead of remembering it (`check` compares the two) |
 | `MAC32_GL_UPLOADS=0` | Pass texture uploads straight to OpenGL, not through a pixel buffer |
+| `MAC32_GL_PARAMS=0` | Send all local parameters of ARB programs to OpenGL, not only those that changed (`check` compares) |
 | `MAC32_STEAMARGS=name` | Log the raw arguments of Steam methods whose names contain this |
 | `MAC32_EXE_AS=path` | Tell the program it was started from this path (used to run a Source game with another game's launcher) |
 

@@ -43,6 +43,15 @@ run: all
 			else echo "FAIL  gl_texture_upload (MAC32_GL_UPLOADS=$$m: status $$s, $$n contexts with a buffer, $$r notes of short rows)"; fail=1; fi; \
 		done; \
 	fi; \
+	if [ -x build/gl_program_params ]; then \
+		for m in 1 0 check; do \
+			MAC32_GL_PARAMS=$$m "$(ENGINE)" -v build/gl_program_params > build/gl_program_params.$$m.log 2>&1; s=$$?; \
+			n=$$(grep -c "only the changed ones go to OpenGL" build/gl_program_params.$$m.log); \
+			w=1; [ $$m = 0 ] && w=0; \
+			if [ $$s = 0 ] && [ $$n = $$w ]; then echo "pass  gl_program_params (MAC32_GL_PARAMS=$$m)"; \
+			else echo "FAIL  gl_program_params (MAC32_GL_PARAMS=$$m: status $$s)"; fail=1; fi; \
+		done; \
+	fi; \
 	if [ -x build/code_check_reuse ]; then \
 		$(MAKE) -s build/CodeCheck.app || fail=1; \
 		for m in 1 0; do \
