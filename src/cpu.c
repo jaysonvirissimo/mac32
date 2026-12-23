@@ -1,6 +1,7 @@
 // CPU glue: the 32-bit code selector, the low trampoline page, import stubs,
 // guest stacks per thread, and calls in both directions.
 #include "mac32.h"
+#include "thunks.h"
 #include <string.h>
 #include <stdarg.h>
 #include <pthread.h>
@@ -235,6 +236,8 @@ uint64_t gcallv(g32 fn, int nargs, const uint32_t *args, double *st0)
 	if (nargs) memcpy(G2H(esp), args, 4 * (size_t)nargs);
 	uint64_t rv = call32(fn, esp, st0);
 	if (guest_errno) *host_errno = *guest_errno;
+	struct call_queue *q = waiting_calls();		// before host code goes on
+	if (q) run_queue(q);
 	return rv;
 }
 

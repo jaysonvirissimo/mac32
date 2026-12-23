@@ -26,6 +26,17 @@ struct hfn {
 #define R(n, f)    { .name = n, .kind = 'R', .fn = (void *)(f) }
 #define D(n, sz, i) { .name = n, .kind = 'D', .size = sz, .init = i }
 
+// Calls that wait in 32-bit code for the thread's next host call (guest/rtfast.c has the same layout)
+struct call_queue { uint32_t used, at, running, pad, w[2044]; };
+extern unsigned long queue_offset;		// of the thread's slot that has its queue (src/pthread.c)
+void run_queue(struct call_queue *q);
+static inline struct call_queue *waiting_calls(void)
+{
+	struct call_queue *q;
+	__asm__ volatile("movq %%gs:(%1), %0" : "=r"(q) : "r"(queue_offset) : "memory");
+	return q && q->used != q->at ? q : NULL;
+}
+
 void thunk_register(struct hfn *list, size_t n);
 void gl_note_context(void *cgl);		// remember the context the program made current
 g32 hfn_stub(struct hfn *f);				// a stub for a dynamically made entry

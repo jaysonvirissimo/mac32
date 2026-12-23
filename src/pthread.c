@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <setjmp.h>
+#include <sys/mman.h>
 #include <stdatomic.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
@@ -379,6 +380,21 @@ enum { KEY_LIMIT = 2048 };		// guest/rtfast.c has the same limit
 static _Atomic uint8_t *guest_keys;	// in guest memory: 1 for each key the guest holds
 static pthread_key_t identity_key;	// its slot holds the guest's pthread_self record
 static pthread_key_t lock_key;		// its slot: the OpenGL context lock this thread holds (guest/rtfast.c)
+static pthread_key_t queue_key;		// its slot: the thread's queue of calls that wait (guest/rtfast.c), made on first use
+unsigned long queue_offset;
+static void free_queue(void *q) { low_free(H2G(q)); }
+static void t_new_call_queue(uint32_t *args, struct hres *r)
+{
+	(void)args;
+	static pthread_once_t once = PTHREAD_ONCE_INIT;
+	extern void queue_init(void);
+	pthread_once(&once, queue_init);
+	g32 q = low_pages(sizeof(struct call_queue), PROT_READ | PROT_WRITE);
+	if (pthread_setspecific(queue_key, G2H(q))) die("no memory for a thread's call queue");
+	LOG("small OpenGL calls of this thread wait for its next host call\n");
+	RET(q);
+}
+static void init_queue_offset(g32 a) { *(uint32_t *)G2H(a) = (uint32_t)queue_offset; }
 static void publish_self(void) { pthread_setspecific(identity_key, (void *)(uintptr_t)self_rec); }	// guest/rtfast.c reads it there
 static void init_guest_keys(g32 a) { *(g32 *)G2H(a) = H2G(guest_keys); }
 static void init_identity_offset(g32 a) { *(uint32_t *)G2H(a) = (uint32_t)(identity_key * sizeof(void *)); }
@@ -507,7 +523,8 @@ static struct hfn pth[] = {
 	R("_pthread_getspecific", t_getspecific), R("_pthread_setspecific", t_setspecific),
 	// the host versions, for guest/rtfast.c when it cannot answer by itself
 	D("_mac32_identity_offset", 4, init_identity_offset), D("_mac32_guest_keys", 4, init_guest_keys),
-	D("_mac32_lock_offset", 4, init_lock_offset),
+	D("_mac32_lock_offset", 4, init_lock_offset), D("_mac32_queue_offset", 4, init_queue_offset),
+	R("_mac32_host_new_call_queue", t_new_call_queue),
 	R("_mac32_host_pthread_self", t_self), R("_mac32_host_pthread_equal", t_equal),
 	R("_mac32_host_pthread_getspecific", t_getspecific), R("_mac32_host_pthread_setspecific", t_setspecific),
 	R("_pthread_once", t_once),
@@ -521,6 +538,8 @@ static struct hfn pth[] = {
 void thunks_pthread_init(void)
 {
 	if (pthread_key_create(&identity_key, NULL) || pthread_key_create(&lock_key, NULL)) die("no host key for the thread identity");
+	if (pthread_key_create(&queue_key, free_queue)) die("no host key for the call queue");
+	queue_offset = queue_key * sizeof(void *);
 	guest_keys = G2H(gcalloc(KEY_LIMIT, 1));
 	REGISTER(pth);
 }

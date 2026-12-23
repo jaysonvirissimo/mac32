@@ -178,6 +178,12 @@ g32 host_lookup(const char *name)
 			f = hfind(base);
 		}
 	}
+	// what 32-bit versions call when they need the host (guest/rtfast.c), if it has no entry of its own
+	if (!f && !strncmp(name, "_mac32_host_", 12)) {
+		char base[256];
+		snprintf(base, sizeof base, "_%s", name + 12);
+		f = hfind(base);
+	}
 	// failure stubs made for an earlier image do not count as provided
 	g32 a = f && f->kind != 'M' ? bind_entry(f) : 0;
 	os_unfair_lock_unlock(&tlock);
@@ -402,16 +408,16 @@ static void gl_adopt_context(const char *name)
 	CGLSetCurrentContext(gl_last_context);
 }
 
-void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
+static inline __attribute__((always_inline)) void dispatch(struct hfn *h, uint32_t *args, struct hres *r, int share_errno)
 {
-	struct hfn *h = table[idx];
+	uint32_t idx = h->idx;
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
 	struct thread_calls *t = &thread_calls;
 	t->idx[t->n++ % RECENT_CALLS] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	// the program may have written its errno, and may look at it again without
 	// calling __error()
-	int *guest_errno = t->guest_errno, *host_errno = NULL;
+	int *guest_errno = share_errno ? t->guest_errno : NULL, *host_errno = NULL;
 	if (guest_errno) { host_errno = &errno; *host_errno = *guest_errno; }
 	switch (h->kind) {
 	case 'G': if (h->string) string_call(h, args, r); else if (h->fast) call_fast(h, args, r, hobj_unwrap); else call_sig(h->fn, h->sig, h->name, args, r); break;
@@ -421,6 +427,43 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	default: die("bad host entry %s", h->name);
 	}
 	if (guest_errno) *guest_errno = *host_errno;
+}
+
+// The calls that wait, in the order of the names in guest/rtfast.c. If one of them runs
+// guest code that calls the host again, that call runs the rest first. The program may have
+// written errno since it made these calls, so they leave it as it is.
+static const char *const queued_names[] = {
+	"_CGLSetCurrentContext", "_glVertexAttribPointer", "_glProgramLocalParameters4fvEXT", "_glProgramEnvParameter4fvARB",
+	"_glBindTexture", "_glActiveTexture", "_glBindBuffer", "_glBindProgramARB",
+};
+#define NQUEUED (sizeof queued_names / sizeof queued_names[0])
+static struct hfn *queued[NQUEUED];
+void queue_init(void)
+{
+	for (size_t i = 0; i < NQUEUED; i++) {
+		if (!host_lookup(queued_names[i])) die("no host function %s", queued_names[i]);
+		queued[i] = hfind(queued_names[i]);
+	}
+}
+void run_queue(struct call_queue *q)
+{
+	int *host_errno = &errno, kept = *host_errno;
+	q->running++;
+	while (q->at != q->used) {
+		uint32_t *w = &q->w[q->at];
+		q->at += 1 + (w[0] >> 8);
+		struct hres r = {0};
+		dispatch(queued[w[0] & 0xff], w + 1, &r, 0);
+	}
+	if (!--q->running) q->at = q->used = 0;
+	*host_errno = kept;
+}
+
+void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
+{
+	struct call_queue *q = waiting_calls();
+	if (q) run_queue(q);
+	dispatch(table[idx], args, r, 1);
 }
 
 void thunks_init(void)

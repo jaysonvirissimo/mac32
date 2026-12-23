@@ -98,6 +98,92 @@ int mac32_guest_CGLUnlockContext(unsigned context)
 	return err;
 }
 
+// ---- calls that wait for the next one -----------------------------------------------
+// OpenGL programs make many small calls that return nothing. Each would cost two mode
+// switches, so they wait in a queue of the thread, and the next call that goes to the
+// host runs them first, in order (run_queue in src/thunks.c). The host also runs them when
+// a callback returns to it. So no host code can see that a call has waited. Values that a
+// call points to are copied here. A call that does not fit goes to the host by itself.
+// MAC32_GL_QUEUE=1 does this for CGLSetCurrentContext only, 0 for none.
+// The layout and the order of the names are in src/thunks.h too.
+#define QUEUE_WORDS 2044
+struct call_queue { unsigned used, at, running, pad, w[QUEUE_WORDS]; };
+enum { Q_CGLSetCurrentContext, Q_glVertexAttribPointer, Q_glProgramLocalParameters4fvEXT, Q_glProgramEnvParameter4fvARB,
+       Q_glBindTexture, Q_glActiveTexture, Q_glBindBuffer, Q_glBindProgramARB };
+extern unsigned mac32_queue_offset;
+struct call_queue *mac32_host_new_call_queue(void);
+
+// room for a call with n words of arguments and values, 0 if there is none
+static inline unsigned *queue_call(unsigned what, unsigned n)
+{
+	struct call_queue *q = (struct call_queue *)read_slot(mac32_queue_offset);
+	if (!q) q = mac32_host_new_call_queue();
+	unsigned at = q->used;
+	if (n >= QUEUE_WORDS - at) return 0;
+	q->w[at] = what | n << 8;
+	q->used = at + 1 + n;
+	return &q->w[at + 1];
+}
+
+// Only to clear the context, or to set the one this thread has locked: that cannot fail.
+int mac32_host_CGLSetCurrentContext(unsigned context);
+int mac32_guest_CGLSetCurrentContext(unsigned context)
+{
+	unsigned off = mac32_lock_offset, *a;
+	if (context && !(read_slot(off + 4) && read_slot(off) == context)) return mac32_host_CGLSetCurrentContext(context);
+	if (!(a = queue_call(Q_CGLSetCurrentContext, 1))) return mac32_host_CGLSetCurrentContext(context);
+	a[0] = context;
+	return 0;
+}
+
+#define QUEUED1(name) \
+void mac32_host_##name(unsigned x); \
+void mac32_guest_##name(unsigned x) \
+{ \
+	unsigned *a = queue_call(Q_##name, 1); \
+	if (!a) { mac32_host_##name(x); return; } \
+	a[0] = x; \
+}
+#define QUEUED2(name) \
+void mac32_host_##name(unsigned x, unsigned y); \
+void mac32_guest_##name(unsigned x, unsigned y) \
+{ \
+	unsigned *a = queue_call(Q_##name, 2); \
+	if (!a) { mac32_host_##name(x, y); return; } \
+	a[0] = x; a[1] = y; \
+}
+QUEUED1(glActiveTexture)
+QUEUED2(glBindTexture)
+QUEUED2(glBindBuffer)
+QUEUED2(glBindProgramARB)
+
+void mac32_host_glVertexAttribPointer(unsigned index, int size, unsigned type, unsigned normalized, int stride, unsigned p);
+void mac32_guest_glVertexAttribPointer(unsigned index, int size, unsigned type, unsigned normalized, int stride, unsigned p)
+{
+	unsigned *a = queue_call(Q_glVertexAttribPointer, 6);
+	if (!a) { mac32_host_glVertexAttribPointer(index, size, type, normalized, stride, p); return; }
+	a[0] = index; a[1] = (unsigned)size; a[2] = type; a[3] = normalized; a[4] = (unsigned)stride; a[5] = p;
+}
+
+void mac32_host_glProgramEnvParameter4fvARB(unsigned target, unsigned index, const unsigned *v);
+void mac32_guest_glProgramEnvParameter4fvARB(unsigned target, unsigned index, const unsigned *v)
+{
+	unsigned *a = v ? queue_call(Q_glProgramEnvParameter4fvARB, 3 + 4) : 0;
+	if (!a) { mac32_host_glProgramEnvParameter4fvARB(target, index, v); return; }
+	a[0] = target; a[1] = index; a[2] = (unsigned)&a[3];
+	for (int i = 0; i < 4; i++) a[3 + i] = v[i];
+}
+
+void *mac32_guest_memcpy(void *d, const void *s, size_t n);
+void mac32_host_glProgramLocalParameters4fvEXT(unsigned target, unsigned index, int count, const unsigned *v);
+void mac32_guest_glProgramLocalParameters4fvEXT(unsigned target, unsigned index, int count, const unsigned *v)
+{
+	unsigned *a = v && count > 0 && count <= 64 ? queue_call(Q_glProgramLocalParameters4fvEXT, 4 + 4 * (unsigned)count) : 0;
+	if (!a) { mac32_host_glProgramLocalParameters4fvEXT(target, index, count, v); return; }
+	a[0] = target; a[1] = index; a[2] = (unsigned)count; a[3] = (unsigned)&a[4];
+	mac32_guest_memcpy(&a[4], v, 16 * (unsigned)count);
+}
+
 // ---- string lengths -----------------------------------------------------------------
 // The host keeps the length of the strings that the program made in their handles
 // (hobj_wrap in src/objc.m): 1 more than the length, 0 if the host must be asked.

@@ -224,13 +224,16 @@ int unresolved_count;
 // program pays no mode switch for them. MAC32_HOSTCALLS=1 binds them to the
 // host as before: for comparison, or if a program misbehaves. MAC32_HOST_LOCKS=1
 // does that for the OpenGL context lock only, MAC32_HOST_SORT=1 for qsort and bsearch,
-// MAC32_HOST_STRINGS=1 for CFStringGetLength and CFStringCompareWithOptions.
+// MAC32_HOST_STRINGS=1 for CFStringGetLength and CFStringCompareWithOptions. MAC32_GL_QUEUE=0
+// does it for all calls that wait in a queue; with 1 only CGLSetCurrentContext waits.
 struct image *guest_rt_image;		// set by load_runtime (main.c)
 static const char *const guest_first[] = {
 	"_pthread_self", "_pthread_equal", "_pthread_getspecific", "_pthread_setspecific",
 	"_memcmp", "_memcpy", "_memmove", "_memset", "_bzero", "___bzero",
 	"___memcpy_chk", "___memmove_chk", "___memset_chk", "_CGLLockContext", "_CGLUnlockContext",
 	"_qsort", "_bsearch", "_CFStringGetLength", "_CFStringCompareWithOptions",
+	"_CGLSetCurrentContext", "_glVertexAttribPointer", "_glProgramLocalParameters4fvEXT", "_glProgramEnvParameter4fvARB",
+	"_glBindTexture", "_glActiveTexture", "_glBindBuffer", "_glBindProgramARB",	// these wait in a queue
 };
 static g32 guest_preferred(const char *name)
 {
@@ -245,6 +248,9 @@ static g32 guest_preferred(const char *name)
 	if (host_strings < 0) { const char *e = getenv("MAC32_HOST_STRINGS"); host_strings = e && *e == '1'; }
 	if (host_strings && !strncmp(name, "_CFString", 9)) return 0;
 	if (off || !guest_rt_image || (host_locks && !strncmp(name, "_CGL", 4))) return 0;
+	static int queue = -1;
+	if (queue < 0) { const char *e = getenv("MAC32_GL_QUEUE"); queue = e && (*e == '0' || *e == '1') ? *e - '0' : 2; }
+	if ((queue < 2 && !strncmp(name, "_gl", 3)) || (queue < 1 && !strcmp(name, "_CGLSetCurrentContext"))) return 0;
 	char base[64];
 	const char *d = strchr(name, '$');		// $UNIX2003 and the like, as in host_lookup
 	snprintf(base, sizeof base, "%.*s", d ? (int)(d - name) : (int)strlen(name), name);
