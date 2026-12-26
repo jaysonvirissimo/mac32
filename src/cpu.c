@@ -26,11 +26,20 @@ static g32 stubs;			// 10-byte "push idx; jmp hostcall" stubs
 static pthread_key_t tsd_key;		// slot read by the trampoline via %gs
 static __thread g32 guest_stack_top;
 
+// This thread's errno as the program sees it. It is in the 64 bytes
+// cpu_thread_init keeps free above the guest stack, so it lives as long as
+// the stack. hostcall_dispatch keeps it equal to ours from now on.
+int *guest_errno_address(void)
+{
+	return thread_calls.guest_errno = G2H(guest_stack_top + 16);
+}
+
 // each thread's guest stack goes back when the thread ends (GCD retires
 // idle worker threads all the time, and each one that ran guest code has one)
 static pthread_key_t stack_key;
 static void free_stack(void *base)
 {
+	thread_calls.guest_errno = NULL;
 	low_free((g32)(uintptr_t)base);
 	guest_stack_top = 0;	// a guest key destructor that runs later gets a new one
 }

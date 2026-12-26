@@ -44,6 +44,14 @@ struct hres {			// result of a host call, filled by the thunk
 
 typedef void (*rawfn)(uint32_t *args, struct hres *r);
 
+// What hostcall_dispatch keeps for each thread. One structure, because each
+// thread-local lookup costs about 10 ns under Rosetta and this is every call.
+#define RECENT_CALLS 32
+extern __thread struct thread_calls {
+	int *guest_errno;		// NULL until the thread calls __error()
+	uint32_t n, idx[RECENT_CALLS];	// the last host calls, for the crash handler
+} thread_calls;
+int *guest_errno_address(void);
 void cpu_init(void);
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 void cpu_stack_bounds(g32 *base, uint32_t *size);	// this thread's guest stack

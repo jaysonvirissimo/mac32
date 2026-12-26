@@ -15,6 +15,7 @@
 #include <stdarg.h>
 #include <pthread.h>
 #include <os/lock.h>
+#include <errno.h>
 
 uint64_t host_invoke(void *fn, const uint64_t ints[6], const double fps[8],
 		     const uint64_t *stk, long nstk, double *xmm0_out);
@@ -370,13 +371,13 @@ int trace_match(const char *name)
 }
 
 // the last host calls of each thread, printed by the crash handler
-#define RING 32
-static __thread uint32_t ring[RING], ring_n;
+__thread struct thread_calls thread_calls;
 void print_recent_calls(void)
 {
 	fprintf(stderr, "  last host calls on this thread (oldest first):\n   ");
-	for (uint32_t i = ring_n > RING ? ring_n - RING : 0; i < ring_n; i++)
-		fprintf(stderr, " %s", table[ring[i % RING]]->name);
+	struct thread_calls *t = &thread_calls;
+	for (uint32_t i = t->n > RECENT_CALLS ? t->n - RECENT_CALLS : 0; i < t->n; i++)
+		fprintf(stderr, " %s", table[t->idx[i % RECENT_CALLS]]->name);
 	fprintf(stderr, "\n");
 }
 
@@ -396,8 +397,13 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 {
 	struct hfn *h = table[idx];
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
-	ring[ring_n++ % RING] = idx;
+	struct thread_calls *t = &thread_calls;
+	t->idx[t->n++ % RECENT_CALLS] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
+	// the program may have written its errno, and may look at it again without
+	// calling __error()
+	int *guest_errno = t->guest_errno, *host_errno = NULL;
+	if (guest_errno) { host_errno = &errno; *host_errno = *guest_errno; }
 	switch (h->kind) {
 	case 'G': if (h->string) string_call(h, args, r); else if (h->fast) call_fast(h, args, r, hobj_unwrap); else call_sig(h->fn, h->sig, h->name, args, r); break;
 	case 'R': ((rawfn)h->fn)(args, r); break;
@@ -405,6 +411,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;
 	default: die("bad host entry %s", h->name);
 	}
+	if (guest_errno) *guest_errno = *host_errno;
 }
 
 void thunks_init(void)
