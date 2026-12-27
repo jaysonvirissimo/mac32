@@ -30,6 +30,10 @@ run: all
 			else echo "FAIL  $$t (checked against GL)"; fail=1; fi; \
 		fi; \
 	done; \
+	if [ -x build/callback_errno ]; then \
+		if MAC32_HOST_SORT=1 "$(ENGINE)" build/callback_errno > build/callback_errno.host.log 2>&1; then echo "pass  callback_errno (MAC32_HOST_SORT=1)"; \
+		else echo "FAIL  callback_errno (MAC32_HOST_SORT=1)"; fail=1; fi; \
+	fi; \
 	if [ -x build/gl_texture_upload ]; then \
 		for m in 1 0; do \
 			MAC32_GL_UPLOADS=$$m "$(ENGINE)" -v build/gl_texture_upload > build/gl_texture_upload.$$m.log 2>&1; s=$$?; \

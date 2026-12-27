@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include <pthread.h>
 #include <signal.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <mach/mach.h>
@@ -223,9 +224,18 @@ static inline __attribute__((always_inline)) g32 arg_area(int nargs)
 
 uint64_t gcallv(g32 fn, int nargs, const uint32_t *args, double *st0)
 {
+	// Inside a host call (we are on a guest stack) the program and the host
+	// function share errno: hand it over on the way in and on the way back,
+	// or hostcall_dispatch overwrites what the program wrote last. Before the
+	// arguments are in place, as they are below our own stack pointer.
+	int *guest_errno = NULL, *host_errno = NULL;
+	if ((uintptr_t)__builtin_frame_address(0) < LOW_END) guest_errno = thread_calls.guest_errno;
+	if (guest_errno) { host_errno = &errno; *guest_errno = *host_errno; }
 	g32 esp = arg_area(nargs);
 	if (nargs) memcpy(G2H(esp), args, 4 * (size_t)nargs);
-	return call32(fn, esp, st0);
+	uint64_t rv = call32(fn, esp, st0);
+	if (guest_errno) *host_errno = *guest_errno;
+	return rv;
 }
 
 uint64_t gcall(g32 fn, int nargs, ...)
