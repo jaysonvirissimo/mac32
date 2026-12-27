@@ -80,6 +80,18 @@ int main(void)
 	for (int p = 0; p < PROGRAMS; p++) CHECK(!renew(p));
 	CHECK(!right());
 	for (int i = 0; i < 40; i++) { mix(25); CHECK(!right()); }
+	// one number at every place, in calls that start and end anywhere
+	glBindProgramARB(VP, name[0]); set(0, 0, N, 1);
+	for (int i = 0; i < N; i++) for (int c = 0; c < 4; c++) {
+		int first = i - (i + c) % 6, n;
+		if (first < 0) first = 0;
+		n = i - first + 1 + c;
+		if (n > N - first) n = N - first;
+		want[0][i][c] += 1; set(0, first, n, 100000000);
+		float real[4];
+		glGetProgramLocalParameterfvARB(VP, i, real); CHECK(!memcmp(real, want[0][i], 16));
+	}
+	CHECK(!right());
 	// bits decide, not values: -0 and 0, and values that are not numbers
 	glBindProgramARB(VP, name[0]);
 	for (int k = 0; k < 4; k++) {

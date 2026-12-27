@@ -43,6 +43,12 @@ run: all
 			else echo "FAIL  gl_texture_upload (MAC32_GL_UPLOADS=$$m: status $$s, $$n contexts with a buffer, $$r notes of short rows)"; fail=1; fi; \
 		done; \
 	fi; \
+	for m in 0 1; do \
+		if [ -x build/call_queue ]; then \
+			if MAC32_GL_QUEUE=$$m "$(ENGINE)" build/call_queue > build/call_queue.$$m.log 2>&1; then echo "pass  call_queue (MAC32_GL_QUEUE=$$m)"; \
+			else echo "FAIL  call_queue (MAC32_GL_QUEUE=$$m)"; fail=1; fi; \
+		fi; \
+	done; \
 	if [ -x build/gl_program_params ]; then \
 		for m in 1 0 check; do \
 			MAC32_GL_PARAMS=$$m "$(ENGINE)" -v build/gl_program_params > build/gl_program_params.$$m.log 2>&1; s=$$?; \

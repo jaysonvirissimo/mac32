@@ -82,6 +82,16 @@ static int same(const float *a, const float *b)
 {
 	return _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)a), _mm_loadu_si128((const __m128i *)b))) == 0xffff;
 }
+// four known vectors at once: most are the same, and one by one took 0.6 ms of a street frame instead of 0.2
+static int same4(const unsigned char *known, const float *a, const float *b)
+{
+	uint32_t k;
+	memcpy(&k, known, 4);
+	if (k != 0x01010101) return 0;
+	__m128i d = _mm_setzero_si128();
+	for (int i = 0; i < 16; i += 4) d = _mm_or_si128(d, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(a + i)), _mm_loadu_si128((const __m128i *)(b + i))));
+	return !_mm_cvtsi128_si64(_mm_or_si128(d, _mm_srli_si128(d, 8)));
+}
 static void check(struct prog *p, GLenum target, GLuint first, GLsizei n)
 {
 	// OpenGL has to finish its work for each answer: after the first calls, only some
@@ -115,6 +125,8 @@ static void w_glProgramLocalParameters4fvEXT(GLenum target, GLuint first, GLsize
 	// send each run of changed vectors; a short gap costs less than another call
 	GLsizei from = -1, to = -1;
 	for (GLsizei i = 0; i < n; i++) {
+		while (i + 4 <= n && same4(p->known + first + i, p->v[first + i], v + 4 * i)) i += 4;
+		if (i >= n) break;
 		if (p->known[first + i] && same(p->v[first + i], v + 4 * i)) continue;
 		if (from >= 0 && i - to - 1 > GAP) { glProgramLocalParameters4fvEXT(target, first + from, to - from + 1, v + 4 * from); from = -1; }
 		if (from < 0) from = i;
