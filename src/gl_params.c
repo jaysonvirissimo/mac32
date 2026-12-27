@@ -89,6 +89,8 @@ static int same4(const unsigned char *known, const float *a, const float *b)
 	memcpy(&k, known, 4);
 	if (k != 0x01010101) return 0;
 	__m128i d = _mm_setzero_si128();
+	// at -O1 clang keeps the loop without this
+	#pragma clang loop unroll(full)
 	for (int i = 0; i < 16; i += 4) d = _mm_or_si128(d, _mm_xor_si128(_mm_loadu_si128((const __m128i *)(a + i)), _mm_loadu_si128((const __m128i *)(b + i))));
 	return !_mm_cvtsi128_si64(_mm_or_si128(d, _mm_srli_si128(d, 8)));
 }
