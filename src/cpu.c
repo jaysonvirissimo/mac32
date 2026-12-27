@@ -230,12 +230,14 @@ uint64_t gcallv(g32 fn, int nargs, const uint32_t *args, double *st0)
 	// or hostcall_dispatch overwrites what the program wrote last. Before the
 	// arguments are in place, as they are below our own stack pointer.
 	int *guest_errno = NULL, *host_errno = NULL;
-	if ((uintptr_t)__builtin_frame_address(0) < LOW_END) guest_errno = thread_calls.guest_errno;
+	int nested = (uintptr_t)__builtin_frame_address(0) < LOW_END;
+	if (nested) guest_errno = thread_calls.guest_errno;
 	if (guest_errno) { host_errno = &errno; *guest_errno = *host_errno; }
 	g32 esp = arg_area(nargs);
 	if (nargs) memcpy(G2H(esp), args, 4 * (size_t)nargs);
 	uint64_t rv = call32(fn, esp, st0);
 	if (guest_errno) *host_errno = *guest_errno;
+	else if (nested && thread_calls.guest_errno) errno = *thread_calls.guest_errno;	// fn was the first to use it
 	struct call_queue *q = waiting_calls();		// before host code goes on
 	if (q) run_queue(q);
 	return rv;

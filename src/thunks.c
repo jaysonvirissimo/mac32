@@ -427,6 +427,7 @@ static inline __attribute__((always_inline)) void dispatch(struct hfn *h, uint32
 	default: die("bad host entry %s", h->name);
 	}
 	if (guest_errno) *guest_errno = *host_errno;
+	else if (share_errno && t->guest_errno) *t->guest_errno = errno;	// a callback was the first to use it
 }
 
 // The calls that wait, in the order of the names in guest/rtfast.c. If one of them runs
