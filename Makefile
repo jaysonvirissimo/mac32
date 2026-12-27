@@ -1,12 +1,12 @@
 # Host: x86_64 (runs under Rosetta), pinned above 4 GB so the guest owns the low 4 GB.
 CC = clang
 CFLAGS = -arch x86_64 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
-         -DGL_SILENCE_DEPRECATION -Wno-missing-field-initializers
+         -DGL_SILENCE_DEPRECATION -Wno-missing-field-initializers -MMD -MP
 LDFLAGS = -arch x86_64 -lffi -liconv -lz -lbz2 -framework Foundation -framework AppKit -framework Carbon \
           -framework IOKit -framework OpenGL -framework ApplicationServices -framework ImageIO -framework CFNetwork -framework SystemConfiguration -framework CoreText -framework AudioToolbox -framework CoreAudio -framework OpenAL -framework CoreVideo -framework CoreMedia -framework UniformTypeIdentifiers -framework Carbon -framework Security -framework QuartzCore -framework CoreMIDI -framework AudioUnit -Wl,-pagezero_size,0x1000 -Wl,-no_pie -Wl,-image_base,0x200000000 \
           -Wl,-segaddr,__RESERVE,0x1000 -Wl,-segprot,__RESERVE,rwx,---
 SRC = src/main.c src/lowmem.c src/cpu.c src/thunks.c src/libc.c src/format.c \
-      src/pthread.c src/cxx.c src/libc2.c src/objc.m src/objc_doubles.c src/apple.m src/apple2.m src/code_checks.m src/legacy.m src/legacy_crypto.c src/cg_thunks.c src/cf_thunks.c src/cf_streams.c src/carbon_thunks.c src/carbon_menus.c src/carbon_windows.m src/avmedia.c src/file_manager.c src/apple_events.c src/carbon_alerts.m src/opencl.c src/patches.c src/srcfont.m src/quickdraw.m src/launcher.m src/gl_thunks.c src/gl_special.c src/gl_buffers.c src/libc3.c src/ats.m src/steam.c src/steam_ifaces.c src/zlib.c src/audio.c src/sndmgr.c src/openal.c src/macho.c $(wildcard patches/*.c) src/tramp.s src/invoke.s src/reserve.s
+      src/pthread.c src/cxx.c src/libc2.c src/objc.m src/objc_doubles.c src/apple.m src/apple2.m src/code_checks.m src/legacy.m src/legacy_crypto.c src/cg_thunks.c src/cf_thunks.c src/cf_streams.c src/carbon_thunks.c src/carbon_menus.c src/carbon_windows.m src/avmedia.c src/file_manager.c src/apple_events.c src/carbon_alerts.m src/opencl.c src/patches.c src/srcfont.m src/quickdraw.m src/quicktime.m src/launcher.m src/gl_thunks.c src/gl_special.c src/gl_buffers.c src/libc3.c src/ats.m src/steam.c src/steam_ifaces.c src/zlib.c src/audio.c src/sndmgr.c src/openal.c src/macho.c $(wildcard patches/*.c) src/tramp.s src/invoke.s src/reserve.s
 OBJ = $(patsubst patches/%,build/patches/%.o,$(patsubst src/%,build/%.o,$(SRC)))
 
 all: mac32 guest app
@@ -19,6 +19,7 @@ mac32: $(OBJ)
 	@echo "$(CC) ... -o $@"
 	@$(CC) $(LDFLAGS) $(OBJ) -o $@ 2> build/link.log; rc=$$?; grep -v 'no_pie.*deprecated' build/link.log >&2; exit $$rc
 
+# (-MMD -MP write build/*.d: the headers each file includes, so an edited header rebuilds its users)
 build/%.o: src/% src/mac32.h src/thunks.h | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -28,6 +29,8 @@ build/patches/%.o: patches/% src/patches.h src/mac32.h src/thunks.h | build
 
 build:
 	mkdir -p build build/patches
+
+-include $(OBJ:.o=.d)
 
 clean:
 	rm -rf build mac32 $(APP) dist
@@ -79,7 +82,7 @@ app: mac32 guest
 PREFIX ?= $(HOME)/.local
 install: app
 	mkdir -p $(PREFIX)/bin
-	ln -sf $(CURDIR)/bin/mac32 $(PREFIX)/bin/mac32
+	ln -sf "$(CURDIR)/bin/mac32" "$(PREFIX)/bin/mac32"
 	@echo "installed $(PREFIX)/bin/mac32 (make sure $(PREFIX)/bin is on your PATH)"
 .PHONY: install
 

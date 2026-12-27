@@ -25,6 +25,12 @@ extern long FSPathMakeRef(const char *path, FSRef *ref, unsigned char *is_direct
 extern long FSRefMakePath(const FSRef *ref, char *path, unsigned long size);
 extern short FSGetCatalogInfo(const FSRef *ref, unsigned long which, FSCatalogInfo *info, HFSUniStr255 *name,
 	void *spec, FSRef *parent);
+struct FSSpec { short vRefNum; long parID; unsigned char name[64]; } __attribute__((packed));
+_Static_assert(sizeof(struct FSSpec) == 70, "i386 FSSpec size");
+extern short FSpMakeFSRef(const struct FSSpec *, FSRef *);
+extern short FSMakeFSSpec(short, long, const unsigned char *, struct FSSpec *);
+extern int strcmp(const char *, const char *);
+extern char *realpath(const char *, char *);
 extern int mkstemp(char *);
 extern long write(int, const void *, unsigned long);
 extern int close(int);
@@ -46,7 +52,17 @@ int main(void)
 	struct { FSCatalogInfo info; unsigned long guard; } out = { .guard = 0xa5a5a5a5 };
 	HFSUniStr255 name = { 0 };
 	short status = FSGetCatalogInfo(&file, kNodeFlags | kPermissions | kDataSizes, &out.info, &name, 0, &parent);
+	// the FSSpec names the same file for FSpMakeFSRef, and its volume and
+	// folder numbers are good for FSMakeFSSpec
+	struct FSSpec spec, again;
+	FSRef same;
+	char want[1024], got[1024];
+	int bad = FSGetCatalogInfo(&file, 0, 0, 0, &spec, 0) ? 13 : FSpMakeFSRef(&spec, &same) ? 14
+		: !realpath(path, want) || FSRefMakePath(&same, got, sizeof got) || strcmp(want, got) ? 15
+		: FSMakeFSSpec(spec.vRefNum, spec.parID, spec.name, &again) ? 16
+		: again.vRefNum != spec.vRefNum || again.parID != spec.parID ? 17 : 0;
 	unlink(path);
+	if (bad) return bad;
 	if (status) return 3;
 	if (out.guard != 0xa5a5a5a5) return 4;
 	if (out.info.nodeFlags & kIsDirectory) return 5;

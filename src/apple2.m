@@ -665,6 +665,9 @@ static struct hfn apple2_fns[] = {
 	G("_GetKeys", GetKeys, "v:p"),	// KeyMap: 16 bytes on both
 	R("_UCKeyTranslate", t_UCKeyTranslate),
 	R("_KLGetCurrentKeyboardLayout", t_KLGetCurrentKeyboardLayout), R("_KLGetKeyboardLayoutProperty", t_KLGetKeyboardLayoutProperty),
+	// legacy KeyTranslate: "no character". Unreachable today (GetScriptManagerVariable
+	// returns 0, so DOSBox and ScummVM take other paths), but they import it.
+	R("_KeyTranslate", t_zero),
 	G("_KBGetLayoutType", w_KBGetLayoutType, "u:i"), G("_LMGetKbdType", w_LMGetKbdType, "u:"),
 
 	D("_kUTTypeFileURL", 4, init_utfileurl), R("_LSOpenCFURLRef", t_LSOpenCFURLRef), R("_LSCopyDisplayNameForURL", t_LSCopyDisplayNameForURL), R("_NSMouseInRect", t_NSMouseInRect), R("_NSRectFill", t_NSRectFill),

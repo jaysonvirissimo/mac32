@@ -8,6 +8,7 @@
 #include <zlib.h>
 #include <pthread.h>
 #include <ffi/ffi.h>
+#include <limits.h>
 #include <langinfo.h>
 #include <mach-o/arch.h>
 #include <xlocale.h>
@@ -190,6 +191,118 @@ static CFURLRef w_CFURLCreateFromFileSystemRepresentation(void *a, const uint8_t
 static int w_CFURLGetFSRef(CFURLRef u, FSRef *ref) { return CFURLGetFSRef(u, ref); }
 static int w_FSRefMakePath(const FSRef *ref, uint8_t *p, uint32_t max) { return FSRefMakePath(ref, p, max); }
 static int w_FSCompareFSRefs(const FSRef *a, const FSRef *b) { return FSCompareFSRefs(a, b); }
+// ---- FSSpec -------------------------------------------------------------------------------
+// 64-bit macOS has no FSSpec, but old programs still hand one from
+// FSGetCatalogInfo to QuickTime (OpenMovieFile) or back to FSpMakeFSRef.
+// src/file_manager.c makes and reads them, for these and for its own calls.
+enum { FSSPEC_SIZE = 70 };
+extern OSErr mac32_fsspec_make(const char *path, void *spec);
+
+static int w_FSpMakeFSRef(const void *spec, FSRef *ref)
+{
+	char path[PATH_MAX];
+	int rc = mac32_fsspec_path(spec, path, sizeof path);
+	if (rc) return rc;
+	return (int16_t)FSPathMakeRef((const UInt8 *)path, ref, NULL);
+}
+
+// FSCatalogInfo, pack 2 on both. Offsets 0-55 match; the permissions field is
+// UInt32[4] (16 bytes) on i386 but FSPermissionInfo (20 bytes, fileSec is 8
+// bytes) on x86_64, so every field after it sits 4 bytes lower on i386:
+//   i386            offset size     x86_64 offset
+//   nodeFlags            0    2        0
+//   volume               2    2        2
+//   parentDirID          4    4        4
+//   nodeID               8    4        8
+//   sharingFlags        12    1       12
+//   userPrivileges      13    1       13
+//   reserved1/2         14    2       14
+//   createDate          16    8       16   (UTCDateTime: UInt16, UInt32, UInt16)
+//   contentModDate      24    8       24
+//   attributeModDate    32    8       32
+//   accessDate          40    8       40
+//   backupDate          48    8       48
+//   permissions         56   16       56   userID @0, groupID @4, reserved1 @8, userAccess @9, mode @10, fileSec @12
+//   finderInfo          72   16       76
+//   extFinderInfo       88   16       92
+//   dataLogicalSize    104    8      108   (dataPhysicalSize @112, rsrcLogicalSize @120, rsrcPhysicalSize @128)
+//   valence            136    4      140
+//   textEncodingHint   140    4      144
+//   size               144           148
+// fileSec is a 4-byte pointer on i386: the guest word is always zero here.
+_Static_assert(sizeof(FSCatalogInfo) == 148, "x86_64 FSCatalogInfo layout");
+_Static_assert(offsetof(FSCatalogInfo, finderInfo) == 76 && offsetof(FSCatalogInfo, textEncodingHint) == 144,
+	       "x86_64 FSCatalogInfo layout");
+static const struct { uint32_t bit; uint16_t off, size, host; } catmap[] = {
+#define CM(bit, off, size, f) { bit, off, size, offsetof(FSCatalogInfo, f) }
+	CM(kFSCatInfoNodeFlags, 0, 2, nodeFlags),
+	CM(kFSCatInfoVolume, 2, 2, volume),
+	CM(kFSCatInfoParentDirID, 4, 4, parentDirID),
+	CM(kFSCatInfoNodeID, 8, 4, nodeID),
+	CM(kFSCatInfoSharingFlags, 12, 1, sharingFlags),
+	CM(kFSCatInfoUserPrivs, 13, 1, userPrivileges),
+	CM(kFSCatInfoCreateDate, 16, 8, createDate),
+	CM(kFSCatInfoContentMod, 24, 8, contentModDate),
+	CM(kFSCatInfoAttrMod, 32, 8, attributeModDate),
+	CM(kFSCatInfoAccessDate, 40, 8, accessDate),
+	CM(kFSCatInfoBackupDate, 48, 8, backupDate),
+	CM(kFSCatInfoPermissions, 56, 12, permissions),		// the 4th word is fileSec: not copied
+	CM(kFSCatInfoUserAccess, 65, 1, permissions.userAccess),
+	CM(kFSCatInfoFinderInfo, 72, 16, finderInfo),
+	CM(kFSCatInfoFinderXInfo, 88, 16, extFinderInfo),
+	CM(kFSCatInfoDataSizes, 104, 16, dataLogicalSize),	// logical then physical
+	CM(kFSCatInfoRsrcSizes, 120, 16, rsrcLogicalSize),
+	CM(kFSCatInfoValence, 136, 4, valence),
+	CM(kFSCatInfoTextEncoding, 140, 4, textEncodingHint),
+#undef CM
+};
+
+// (ref, whichInfo, FSCatalogInfo *, HFSUniStr255 *outName, FSSpec *, FSRef *parent)
+// The catalog info is converted field by field; the name and parent FSRef
+// (80 opaque bytes) have the same layout on both sides. The host cannot make
+// an FSSpec, so mac32 makes it from the item's path.
+static int w_FSGetCatalogInfo(const FSRef *ref, uint32_t which, void *info, void *outName, void *spec, FSRef *parent)
+{
+	FSCatalogInfo ci;
+	memset(&ci, 0, sizeof ci);
+	int rc = (int16_t)FSGetCatalogInfo(ref, info ? which : 0, info ? &ci : NULL, outName, NULL, parent);
+	if (rc) return rc;
+	if (info) {
+		for (size_t i = 0; i < sizeof catmap / sizeof catmap[0]; i++)
+			if (which & catmap[i].bit)
+				memcpy((uint8_t *)info + catmap[i].off, (const uint8_t *)&ci + catmap[i].host, catmap[i].size);
+		if (which & (kFSCatInfoPermissions | kFSCatInfoUserAccess | kFSCatInfoFSFileSecurityRef)) {
+			memset((uint8_t *)info + 68, 0, 4);
+			if (which & kFSCatInfoFSFileSecurityRef) {
+				FSFileSecurityRef sec = ci.permissions.fileSec;	// a copy the caller must release
+				if (sec) CFRelease(sec);
+			}
+		}
+	}
+	if (spec) {
+		char path[PATH_MAX];
+		rc = (int16_t)FSRefMakePath(ref, (UInt8 *)path, sizeof path);
+		if (!rc) rc = mac32_fsspec_make(path, spec);
+	}
+	return rc;
+}
+
+// FSCatalogInfo differs between i386 and x86_64 (alignment, 64-bit sizes), so
+// only the call without catalog info can pass through. Firefox asks for none.
+static int w_FSCreateDirectoryUnicode(const FSRef *parent, uint32_t n, const UniChar *name, uint32_t which,
+				      const void *info, FSRef *newRef, void *newSpec, uint32_t *newDirID)
+{
+	if (which && info) return paramErr;
+	FSRef tmp;
+	FSRef *made = newRef ? newRef : &tmp;
+	int rc = (int16_t)FSCreateDirectoryUnicode(parent, n, name, which, NULL, made, NULL, newDirID);
+	if (rc || !newSpec) return rc;
+	// The directory exists whether or not its name fits a spec: an unfilled spec is zeroed
+	char path[PATH_MAX];
+	if (FSRefMakePath(made, (UInt8 *)path, sizeof path) || mac32_fsspec_make(path, newSpec))
+		memset(newSpec, 0, FSSPEC_SIZE);
+	return rc;
+}
 
 // ---- CoreGraphics images ----------------------------------------------------------------
 static CGImageRef w_CGBitmapContextCreateImage(CGContextRef c) { return CGBitmapContextCreateImage(c); }
@@ -377,6 +490,7 @@ static void t_strsep(uint32_t *args, struct hres *r)
 }
 // locale_t: host handles; LC_GLOBAL_LOCALE is (locale_t)-1 on both sides
 static locale_t loc_in(g32 g) { return g == 0xffffffffu ? LC_GLOBAL_LOCALE : g ? hobj_unwrap(g) : NULL; }
+locale_t mac32_locale_in(g32 g) { return loc_in(g); }	// for libc3.c
 static g32 loc_out(locale_t l) { return l == LC_GLOBAL_LOCALE ? 0xffffffffu : l ? hobj_wrap(l) : 0; }
 static void t_newlocale(uint32_t *args, struct hres *r) { RET(loc_out(newlocale((int)A(0), A(1) ? G2H(A(1)) : NULL, loc_in(A(2))))); }
 static void t_uselocale(uint32_t *args, struct hres *r) { RET(loc_out(uselocale(loc_in(A(0))))); }
@@ -1011,28 +1125,6 @@ static OSErr encode_process_spec(const FSRef *ref, g32 out)
 	return noErr;
 }
 
-static void t_FSGetCatalogInfo(uint32_t *args, struct hres *r)
-{
-	// ref, whichInfo, *catalogInfo, *outName, *fsSpec, *parentRef
-	FSCatalogInfo info = {0};
-	const FSRef *ref = G2H(A(0));
-	OSStatus status = FSGetCatalogInfo(ref, A(1), A(2) ? &info : NULL,
-		G2H(A(3)), NULL, G2H(A(5)));
-	if (status == noErr && A(4)) status = encode_process_spec(ref, A(4));
-	if (status == noErr && A(2)) {
-		// The i386 record has a 16-byte permission field, with a 4-byte
-		// FSFileSecurityRef in its last word; the host one has 20 bytes.
-		unsigned char *out = G2H(A(2));
-		const size_t permissions = offsetof(FSCatalogInfo, permissions);
-		const size_t tail = offsetof(FSCatalogInfo, finderInfo);
-		g32 security = A(1) & kFSCatInfoFSFileSecurityRef ? hobj_wrap(info.permissions.fileSec) : 0;
-		memcpy(out, &info, permissions + 12);
-		memcpy(out + permissions + 12, &security, sizeof security);
-		memcpy(out + permissions + 16, (const unsigned char *)&info + tail, sizeof info - tail);
-	}
-	RET(status);
-}
-
 // GetProcessBundleLocation for this process is the program's bundle, not
 // mac32's (for a program without one, its executable). Feral games look for
 // their data folder next to it.
@@ -1217,7 +1309,7 @@ static struct hfn legacy_fns[] = {
 	G("_GetFrontProcess", w_GetFrontProcess, "i:p"), G("_SameProcess", w_SameProcess, "i:ppp"),
 	G("_ProcessInformationCopyDictionary", w_ProcessInformationCopyDictionary, "o:pu"),
 	G("_FindFolder", w_FindFolder, "i:iuupp"),
-	R("_GetProcessInformation", t_GetProcessInformation), R("_GetProcessBundleLocation", t_GetProcessBundleLocation), R("_FSGetCatalogInfo", t_FSGetCatalogInfo),
+	R("_GetProcessInformation", t_GetProcessInformation), R("_GetProcessBundleLocation", t_GetProcessBundleLocation),
 	R("_GetEventParameter", t_GetEventParameter), G("_SetEventParameter", w_SetEventParameter, "i:ouuup"),
 	G("_geteuid", w_geteuid, "u:"), G("_getgid", w_getgid, "u:"), G("_getegid", w_getegid, "u:"), G("_setuid", w_setuid, "i:u"),
 	G("_stpcpy", w_stpcpy, "u:up"), R("_strsep", t_strsep),
@@ -1282,6 +1374,9 @@ static struct hfn legacy_fns[] = {
 	G("_CFURLCreateFromFileSystemRepresentation", w_CFURLCreateFromFileSystemRepresentation, "o:ppii"),
 	G("_CFURLGetFSRef", w_CFURLGetFSRef, "b:op"), G("_FSRefMakePath", w_FSRefMakePath, "i:ppu"),
 	G("_FSCompareFSRefs", w_FSCompareFSRefs, "i:pp"),
+	G("_FSCreateDirectoryUnicode", w_FSCreateDirectoryUnicode, "i:pupupppp"),
+	G("_FSGetCatalogInfo", w_FSGetCatalogInfo, "i:pupppp"),
+	G("_FSpMakeFSRef", w_FSpMakeFSRef, "i:pp"),
 	G("_CGBitmapContextCreateImage", w_CGBitmapContextCreateImage, "o:o"), G("_CGImageRelease", w_CGImageRelease, "v:o"),
 	G("_CGContextSetInterpolationQuality", w_CGContextSetInterpolationQuality, "v:oi"),
 	R("_CGDataProviderCreateWithData", t_CGDataProviderCreateWithData),

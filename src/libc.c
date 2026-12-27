@@ -326,7 +326,6 @@ static void t_strftime(uint32_t *args, struct hres *r)
 	tm_from_guest(&tm, A(3));
 	RET(strftime(G2H(A(0)), A(1), G2H(A(2)), &tm));
 }
-static void t_strftime_l(uint32_t *args, struct hres *r) { t_strftime(args, r); }	// locale ignored
 static void t_nanosleep(uint32_t *args, struct hres *r)
 {
 	int32_t *g = G2H(A(0));
@@ -676,7 +675,7 @@ static struct hfn libc[] = {
 	R("_gmtime", t_gmtime), R("_localtime", t_localtime),
 	R("_gmtime_r", t_gmtime_r), R("_localtime_r", t_localtime_r),
 	R("_mktime", t_mktime), R("_timegm", t_timegm), R("_asctime", t_asctime),
-	R("_strftime", t_strftime), R("_strftime_l$UNIX2003", t_strftime_l), R("_strftime_l", t_strftime_l), R("_nanosleep", t_nanosleep),
+	R("_strftime", t_strftime), R("_nanosleep", t_nanosleep),
 	G("_mach_absolute_time", mach_absolute_time, "l:"),
 	G("_mach_timebase_info", mach_timebase_info, "i:p"),
 	// sysctl

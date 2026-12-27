@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <locale.h>
+#include <xlocale.h>
 #include <wchar.h>
 #include <dirent.h>
 #include <pwd.h>
@@ -370,21 +371,34 @@ static double w_difftime(int32_t a, int32_t b) { return difftime(a, b); }
 static int w_finite(double d) { return isfinite(d); }
 // struct lconv (i386): 10 char pointers, then 14 chars
 static g32 lconv_buf;
-static void t_localeconv(uint32_t *args, struct hres *r)
+static g32 lconv_to_guest(const struct lconv *l)
 {
-	(void)args;
-	struct lconv *l = localeconv();
 	if (!lconv_buf) lconv_buf = gcalloc(1, 56);
 	g32 *p = G2H(lconv_buf);
 	char *s[10] = { l->decimal_point, l->thousands_sep, l->grouping, l->int_curr_symbol, l->currency_symbol,
 			l->mon_decimal_point, l->mon_thousands_sep, l->mon_grouping, l->positive_sign, l->negative_sign };
-	for (int i = 0; i < 10; i++) p[i] = gstrdup(s[i] ? s[i] : "");
+	// POSIX lets each call overwrite the last result, so free the old copies
+	for (int i = 0; i < 10; i++) {
+		if (p[i]) gfree(p[i]);
+		p[i] = gstrdup(s[i] ? s[i] : "");
+	}
 	char *c = (char *)(p + 10);
 	char v[14] = { l->int_frac_digits, l->frac_digits, l->p_cs_precedes, l->p_sep_by_space, l->n_cs_precedes,
 		       l->n_sep_by_space, l->p_sign_posn, l->n_sign_posn, l->int_p_cs_precedes, l->int_n_cs_precedes,
 		       l->int_p_sep_by_space, l->int_n_sep_by_space, l->int_p_sign_posn, l->int_n_sign_posn };
 	memcpy(c, v, 14);
-	RET(lconv_buf);
+	return lconv_buf;
+}
+static void t_localeconv(uint32_t *args, struct hres *r)
+{
+	(void)args;
+	RET(lconv_to_guest(localeconv()));
+}
+// localeconv_l(locale): same guest buffer, filled from the given host locale
+extern locale_t mac32_locale_in(g32 g);		// legacy.m: guest locale handle -> host locale_t
+static void t_localeconv_l(uint32_t *args, struct hres *r)
+{
+	RET(lconv_to_guest(localeconv_l(mac32_locale_in(A(0)))));
 }
 
 // ---- math class tests, wide stdio, locale variants (Deus Ex: HR) ---------------
@@ -393,7 +407,6 @@ static int w_isinfd(double d) { return isinf(d); }
 static int w_isinff(float f) { return isinf(f); }
 static int w_isfinitef(float f) { return isfinite(f); }
 static float w_frexpf(float x, uint32_t e) { int ee; float v = frexpf(x, &ee); *(int32_t *)G2H(e) = ee; return v; }
-static void t_localeconv_l(uint32_t *args, struct hres *r) { t_localeconv(args, r); }	// locale_t ignored: the C locale
 // regcomp is not bridged, so no regex_t of the program holds host memory
 static void t_regfree(uint32_t *args, struct hres *r) { (void)args; (void)r; }
 static void t_getprogname(uint32_t *args, struct hres *r) { (void)args; RET(g_progname); }
@@ -410,30 +423,6 @@ static void t_ftime(uint32_t *args, struct hres *r)
 	*(int16_t *)(p + 8) = (int16_t)tz.tz_dsttime;
 	RET(0);
 }
-static uint32_t w_wcstoul(const wchar_t *s, uint32_t endp, int base)
-{
-	wchar_t *e;
-	unsigned long v = wcstoul(s, &e, base);
-	if (endp) *(g32 *)G2H(endp) = H2G(e);
-	if (v > 0xffffffffUL) { errno = ERANGE; v = 0xffffffffUL; }
-	return (uint32_t)v;
-}
-static uint64_t w_wcstoull(const wchar_t *s, uint32_t endp, int base)
-{
-	wchar_t *e;
-	unsigned long long v = wcstoull(s, &e, base);
-	if (endp) *(g32 *)G2H(endp) = H2G(e);
-	return v;
-}
-// long double is x87 extended on i386: the result goes back in st0
-static void t_wcstold(uint32_t *args, struct hres *r)
-{
-	wchar_t *e;
-	double v = wcstod(G2H(A(0)), &e);
-	if (A(1)) *(g32 *)G2H(A(1)) = H2G(e);
-	r->st0 = v;
-	r->flags |= F_ST0;
-}
 static void t_vswscanf(uint32_t *args, struct hres *r)
 {
 	char *in = w2u(G2H(A(0))), *f = w2u(G2H(A(1)));
@@ -441,9 +430,6 @@ static void t_vswscanf(uint32_t *args, struct hres *r)
 	RET(mac32_sscanf(in, f, G2H(A(2))));
 	free(in); free(f);
 }
-static uint32_t w_getwc(uint32_t f) { return (uint32_t)getwc(gfile_host(f)); }
-static uint32_t w_fputwc(uint32_t c, uint32_t f) { return (uint32_t)fputwc((wchar_t)c, gfile_host(f)); }
-static uint32_t w_ungetwc(uint32_t c, uint32_t f) { return (uint32_t)ungetwc((wint_t)c, gfile_host(f)); }
 
 // ---- POSIX asynchronous I/O: the host aio calls on a host copy of each aiocb --
 // i386 struct aiocb (48 bytes): fildes 0, offset (off_t) 4, buf 12, nbytes 16,
@@ -673,6 +659,65 @@ static double w_wcstod(const wchar_t *s, uint32_t endp)
 	if (endp) *(g32 *)G2H(endp) = H2G(e);
 	return v;
 }
+// wchar_t and wint_t are 4 bytes on both sides, so values pass as they are
+static void t_getwc(uint32_t *args, struct hres *r) { RET(getwc(gfile_host(A(0)))); }
+static void t_fputwc(uint32_t *args, struct hres *r) { RET(fputwc((wchar_t)A(0), gfile_host(A(1)))); }
+static void t_ungetwc(uint32_t *args, struct hres *r) { RET(ungetwc((wint_t)A(0), gfile_host(A(1)))); }
+// the host's unsigned long is 64 bits: clamp to the guest's 32, but keep a
+// negated value (the host wraps "-2" to 2^64-2, the guest to 2^32-2)
+static uint32_t w_wcstoul(const wchar_t *s, uint32_t endp, int base)
+{
+	wchar_t *e;
+	unsigned long v = wcstoul(s, &e, base);
+	if (endp) *(g32 *)G2H(endp) = H2G(e);
+	// the host wraps "-n" to 2^64-n: n below 2^32 matches the guest's wrap;
+	// -2^32 and below is out of range there too (UINT32_MAX, ERANGE)
+	if (v > UINT32_MAX) {
+		if (v > ~(unsigned long)UINT32_MAX) return (uint32_t)v;
+		errno = ERANGE;
+		return UINT32_MAX;
+	}
+	return (uint32_t)v;
+}
+static uint64_t w_wcstoull(const wchar_t *s, uint32_t endp, int base)
+{
+	wchar_t *e;
+	unsigned long long v = wcstoull(s, &e, base);
+	if (endp) *(g32 *)G2H(endp) = H2G(e);
+	return v;
+}
+// long double comes back as an 80-bit x87 value in st(0). The thunk layer
+// hands st(0) over as a double (as strtold does), so the extra 11 bits of
+// mantissa are lost; VLC only parses ordinary decimal numbers with it.
+static void t_wcstold(uint32_t *args, struct hres *r)
+{
+	wchar_t *e;
+	long double v = wcstold(G2H(A(0)), &e);
+	if (A(1)) *(g32 *)G2H(A(1)) = H2G(e);
+	r->st0 = (double)v;
+	r->flags |= F_ST0;
+}
+// the guest struct tm is 44 bytes (copy of tm_from_guest in libc.c, which is static)
+static void tm_from_guest(struct tm *t, g32 src)
+{
+	int32_t *g = G2H(src);
+	memset(t, 0, sizeof *t);
+	t->tm_sec = g[0]; t->tm_min = g[1]; t->tm_hour = g[2]; t->tm_mday = g[3];
+	t->tm_mon = g[4]; t->tm_year = g[5]; t->tm_wday = g[6]; t->tm_yday = g[7];
+	t->tm_isdst = g[8]; t->tm_gmtoff = g[9];
+	if (g[10]) t->tm_zone = G2H((g32)g[10]);	// %Z would print nothing without it
+}
+// strftime_l(buf, max, format, tm, locale)
+static void t_strftime_l(uint32_t *args, struct hres *r)
+{
+	struct tm tm;
+	tm_from_guest(&tm, A(3));
+	RET(strftime_l(G2H(A(0)), A(1), G2H(A(2)), &tm, mac32_locale_in(A(4))));
+}
+// sscanf_l(str, locale, format, ...): the scan engine has no locale, so the
+// locale is dropped; the varargs start at args[3]
+extern int mac32_sscanf(const char *s, const char *fmt, const uint32_t *ap);	// libc2.c
+static void t_sscanf_l(uint32_t *args, struct hres *r) { RET(mac32_sscanf(G2H(A(0)), G2H(A(2)), &args[3])); }
 static float w_strtof(const char *s, uint32_t endp)
 {
 	char *e;
@@ -800,6 +845,9 @@ static struct hfn libc3[] = {
 	G("_uuid_generate", uuid_generate, "v:p"), G("_flock", flock, "i:ii"),
 	G("_copyfile", w_copyfile, "i:pppu"), G("_atol", w_atol, "i:p"), G("_strtok", strtok, "p:pp"),
 	G("_wcstof", w_wcstof, "f:pp"),
+	R("_getwc", t_getwc), R("_fputwc", t_fputwc), R("_ungetwc", t_ungetwc),
+	G("_wcstoul", w_wcstoul, "u:ppi"), G("_wcstoull", w_wcstoull, "l:ppi"), R("_wcstold", t_wcstold),
+	R("_strftime_l$UNIX2003", t_strftime_l), R("_strftime_l", t_strftime_l), R("_sscanf_l", t_sscanf_l),
 	R("_swprintf", t_swprintf), R("_vswprintf", t_vswprintf), R("_swscanf", t_swscanf),
 	R("_scandir", t_scandir), R("_alphasort", t_alphasort),
 	R("_scandir$INODE64", t_scandir64), R("_alphasort$INODE64", t_alphasort64),
@@ -859,12 +907,11 @@ static struct hfn libc3[] = {
 	R("_LocalToGlobal", t_noop0), R("_GetDeviceList", t_noop0), R("_GetMainDevice", t_noop0), R("_GetNextDevice", t_noop0),
 	R("_clearerr", t_clearerr), R("_tmpfile", t_tmpfile), R("_tmpnam", t_tmpnam), R("_freopen", t_freopen),
 	G("_clock", w_clock, "u:"), G("_difftime", w_difftime, "d:ii"), G("_finite", w_finite, "i:d"),
-	G("_strcoll", strcoll, "i:pp"), R("_localeconv", t_localeconv),
+	G("_strcoll", strcoll, "i:pp"), R("_localeconv", t_localeconv), R("_localeconv_l", t_localeconv_l),
 	G("___isnand", w_isnand, "i:d"), G("___isinfd", w_isinfd, "i:d"), G("___isinff", w_isinff, "i:f"),
 	G("___isfinitef", w_isfinitef, "i:f"), G("_frexpf", w_frexpf, "f:fp"), G("_nextafterf", nextafterf, "f:ff"),
-	R("_localeconv_l", t_localeconv_l), R("_regfree", t_regfree), R("_getprogname", t_getprogname), R("_ftime", t_ftime),
-	G("_wcstoul", w_wcstoul, "u:ppi"), G("_wcstoull", w_wcstoull, "l:ppi"), R("_wcstold", t_wcstold),
-	R("_vswscanf", t_vswscanf), G("_getwc", w_getwc, "u:u"), G("_fputwc", w_fputwc, "u:uu"), G("_ungetwc", w_ungetwc, "u:uu"),
+	R("_regfree", t_regfree), R("_getprogname", t_getprogname), R("_ftime", t_ftime),
+	R("_vswscanf", t_vswscanf), 
 	G("_strnstr", strnstr, "p:ppu"),
 	R("_aio_read", t_aio_read), R("_aio_write", t_aio_write), R("_aio_error", t_aio_error),
 	R("_aio_return", t_aio_return), R("_aio_suspend", t_aio_suspend),

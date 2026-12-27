@@ -51,9 +51,11 @@ static int pname_utf8(const uint8_t *p, char *out, size_t cap)
 }
 
 // the full path of an FSSpec, whether or not the item exists
-static OSErr spec_path(g32 spec, char *out, size_t cap)
+// (QuickTime and FSpMakeFSRef use it too)
+int mac32_fsspec_path(const void *spec, char *out, size_t cap)
 {
-	const uint8_t *p = G2H(spec);
+	if (!spec) return paramErr;
+	const uint8_t *p = spec;
 	int16_t vol;
 	int32_t dir;
 	memcpy(&vol, p, 2);
@@ -66,10 +68,14 @@ static OSErr spec_path(g32 spec, char *out, size_t cap)
 	if (name[0]) snprintf(out + n, cap - n, "%s%s", n && out[n - 1] == '/' ? "" : "/", name);
 	return noErr;
 }
+static OSErr spec_path(g32 spec, char *out, size_t cap) { return (OSErr)mac32_fsspec_path(G2H(spec), out, cap); }
 
-// FSSpec for a path: the parent folder's volume and node ID, and the leaf name
-static OSErr spec_from_path(const char *path, g32 spec)
+// FSSpec for a path: the parent folder's volume and node ID, and the leaf name.
+// All zero if it cannot be made (a name that does not fit a Str63 in MacRoman).
+OSErr mac32_fsspec_make(const char *path, void *spec)
 {
+	uint8_t *p = spec;
+	memset(p, 0, 70);
 	char dir[PATH_MAX], leaf[PATH_MAX];
 	const char *slash = strrchr(path, '/');
 	if (!slash) return bdNamErr;
@@ -80,14 +86,15 @@ static OSErr spec_from_path(const char *path, g32 spec)
 	FSCatalogInfo info;
 	OSErr e = FSGetCatalogInfo(&ref, kFSCatInfoVolume | kFSCatInfoNodeID, &info, NULL, NULL, NULL);
 	if (e) return e;
-	uint8_t *p = G2H(spec);
-	memset(p, 0, 70);
+	CFMutableStringRef s = CFStringCreateMutable(NULL, 0);
+	CFStringAppendCString(s, leaf, kCFStringEncodingUTF8);
+	CFStringNormalize(s, kCFStringNormalizationFormC);	// MacRoman has precomposed letters only
+	Boolean ok = CFStringGetPascalString(s, p + SPEC_NAME, 64, kCFStringEncodingMacRoman);
+	CFRelease(s);
+	if (!ok) { memset(p, 0, 70); return bdNamErr; }
 	memcpy(p, &info.volume, 2);
 	memcpy(p + 2, &info.nodeID, 4);
-	CFStringRef s = CFStringCreateWithCString(NULL, leaf, kCFStringEncodingUTF8);
-	Boolean ok = s && CFStringGetPascalString(s, p + SPEC_NAME, 64, kCFStringEncodingMacRoman);
-	if (s) CFRelease(s);
-	return ok ? noErr : bdNamErr;
+	return noErr;
 }
 
 // FSMakeFSSpec(vRefNum, dirID, fileName, *spec): the name may be empty (the
@@ -111,7 +118,7 @@ static void t_FSMakeFSSpec(uint32_t *args, struct hres *r)
 	}
 	size_t n = strlen(path);
 	if (n > 1 && path[n - 1] == '/') path[n - 1] = 0;
-	e = spec_from_path(path, A(3));
+	e = mac32_fsspec_make(path, G2H(A(3)));
 	if (e) { RET(e); return; }
 	struct stat st;
 	RET(stat(path, &st) ? fnfErr : noErr);
@@ -247,7 +254,7 @@ static void t_FSGetVolumeParms(uint32_t *args, struct hres *r)
 }
 
 // FSSetCatalogInfo(ref, whichInfo, *info): the i386 record has 16 permission
-// bytes where the host has 20 (see t_FSGetCatalogInfo in src/legacy.m)
+// bytes where the host has 20 (see w_FSGetCatalogInfo in src/legacy.m)
 static void t_FSSetCatalogInfo(uint32_t *args, struct hres *r)
 {
 	FSCatalogInfo info = {0};

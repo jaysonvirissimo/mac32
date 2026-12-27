@@ -88,7 +88,6 @@ static void t_fscanf(uint32_t *args, struct hres *r)
 	RET(do_sscanf(line, G2H(A(1)), &args[2]));
 }
 
-static void t_sscanf_l(uint32_t *args, struct hres *r) { RET(do_sscanf(G2H(A(0)), G2H(A(2)), &args[3])); }	// locale ignored
 static void t_vfscanf(uint32_t *args, struct hres *r)
 {
 	char line[4096];
@@ -424,7 +423,7 @@ static int w_TIAssignIf64(int64_t *p, int64_t v, int64_t cmp)
 }
 
 static struct hfn libc2[] = {
-	R("_sscanf", t_sscanf), R("_vsscanf", t_vsscanf), R("_fscanf", t_fscanf), R("_vfscanf", t_vfscanf), R("_sscanf_l", t_sscanf_l),
+	R("_sscanf", t_sscanf), R("_vsscanf", t_vsscanf), R("_fscanf", t_fscanf), R("_vfscanf", t_vfscanf),
 	R("_stat", t_stat), R("_lstat", t_lstat), R("_fstat", t_fstat),
 	R("_stat$INODE64", t_stat64), R("_lstat$INODE64", t_lstat64), R("_fstat$INODE64", t_fstat64),
 	// the 10.5 names for the same 64-bit-inode calls and layout
